@@ -11,6 +11,8 @@ import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.performClick
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import io.music_assistant.client.data.model.client.AppMediaItemFixtures
+import io.music_assistant.client.data.model.client.NewPlaylist
+import io.music_assistant.client.data.model.client.PlaylistTarget
 import io.music_assistant.client.data.model.client.items.AppMediaItem
 import io.music_assistant.client.data.model.client.items.Playlist
 import io.music_assistant.client.settings.ViewMode
@@ -100,7 +102,9 @@ private class StubPlaylistActions : PlaylistActions {
 
     override fun addToPlaylist(itemUris: List<String>, playlist: Playlist) = Unit
 
-    override suspend fun createPlaylist(name: String): Playlist? = null
+    override fun getPlaylistTargets(): List<PlaylistTarget> = emptyList()
+
+    override suspend fun createPlaylist(playlist: NewPlaylist): Playlist? = null
 }
 
 private class StubLibraryActions : LibraryActions {

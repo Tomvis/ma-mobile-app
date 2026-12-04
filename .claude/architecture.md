@@ -179,6 +179,15 @@ actual class PlatformFeature {
   because a refresh does not change the favorite. Then it emits `refreshed`. The page replaces its item
   from `refreshed` by uri, because a substitute has no mapping in common with the unavailable item.
   The command changes the listings of the item, so the sub-items load again.
+- **Playlist create**: like the web frontend, `CreatePlaylistDialog` lets the user select the provider of a new
+  playlist. `PlaylistTarget` (`data/model/client/`) makes the choices from the `playlist_create*` features of the
+  available providers, with `builtin` first. Get them with `PlaylistActions.getPlaylistTargets`. The request sends
+  `provider_instance_or_domain` and `media_types` (`NewPlaylist`). A mixed provider gets all its types. Otherwise
+  the items decide the type, and for an empty playlist the user selects it. "Add to playlist" offers only a
+  provider that `accepts` the items: it needs `playlist_tracks_edit`, the item types, and a mapping of each item
+  on the provider. `builtin` and a streaming service need no mapping. Without targets, the request sends the
+  name only, and the server uses `builtin`. A default provider for a client that names no provider is a server
+  feature (issue #1449).
 - **Playlist import and export**: `PlaylistTransfer` (`data/repository/`) sends `music/playlists/export_playlist`
   and `music/playlists/import_playlist`, like the web frontend. The server parses and writes the M3U text.
   "Export playlist" is in the menu of a library playlist page, because the server exports a library playlist
@@ -202,7 +211,11 @@ actual class PlatformFeature {
   "More" opens a sheet. A link works in the clamped text and in the sheet, because a short text
   has no sheet. The platform `UriHandler` opens a link in the system browser. The facts line shows the album type, the track
   count and the total time (`PlayableSummary`, a client sum of the loaded tracks, none for a dynamic
-  playlist), the publisher of an audiobook, and the music services of a library item. The genre chips
+  playlist), the publisher of an audiobook, and the music services of a library item. The playing time
+  and the time left of an audiobook have their own line, after the music services. The time left
+  (`listeningProgress`) comes from its stored
+  `resume_position_ms`, or the line says "Finished". The server sends no event when the resume position
+  changes, so the value does not change while the page is open. The genre chips
   come from `music/genres/genres_for_media_item`, which maps genres to library items only, so an
   item of a music service gets none. A chip opens the genre page. A playlist shows its `owner` name.
   From server 2.11 (`supportsPlaylistAccess`) a Music Assistant playlist shows its access record
@@ -254,6 +267,10 @@ actual class PlatformFeature {
   finds it, an external item has no favorite (`canBeFavorited`), no playlist entry
   (`supportsAddToPlaylist`) and no refresh entry. It is not in the library, so the menu offers
   "Add to library", which sends the uri.
+- **Share Links**: item details, expanded player and queue menus use the optional Share Links
+  plugin on schema 122 or newer, with `library.read`. Load provider destinations with
+  `share/item` through `ShareRepository`. Call `share/generate` when the user chooses the Music
+  Assistant destination.
 - **Providers**: `ProviderRepository` (`data/repository/`) owns the `providers` list. Read
   `providers` from it. Do not send `Request.Provider.all()` from a screen. It loads the list once
   for each session and again on each `providers_updated`. It does not use the event payload,
@@ -320,6 +337,9 @@ actual class PlatformFeature {
   The server selects the lyrics provider. The expanded player shows the Lyrics button when lyrics are available.
   A delayed response cannot replace lyrics for a different track.
   Requests continue when the user changes screens. A failed request can be tried again.
+  The lyrics sheet of the player closes when the current item changes (`PlayerDialogRequest.Lyrics.itemId`).
+  A `pinned` request keeps it open from item to item, and an item without lyrics shows "No lyrics".
+  Unpinning anchors the request on the current item again. The sheet has no player controls.
 - **Seek bar waveform**: `audio_analysis/wave_form` gives 1800 RMS bins (0.0 to 1.0) for the whole track,
   or null if the server has no analysis. The command needs schema 36 (`supportsWaveform`). The request
   uses the stream ids (`StreamDetails.item_id` and `provider`), because the server stores the analysis
@@ -332,6 +352,14 @@ actual class PlatformFeature {
   toggle. The setting is not the `show_waveform` preference of the web, because a user can want the
   waveform on one surface only. `WaveformTrack` draws the bars in the slider track. A disabled timeline
   keeps the plain track.
+- **Timeline labels**: in the expanded player, an audiobook with chapters shows a chapter pill beside the
+  speed badge. The pill sets the server preference `audiobook_chapter_progress` with
+  `UserPreferences.setChapterProgress`. The web frontend uses the same preference. The preference also
+  controls the chapter jumps of Next and Previous, like in the web frontend. The server sends no event
+  for a preference change. So `MainDataSource` reads `auth/me` again on each app foreground, and a change
+  from the web shows then. A tap on the end label shows the time left instead of the duration
+  (`TimelineEndLabel`, a local setting for all players). A stream without an end has no time left, so
+  its label does not change.
 - **Queue origin**: `QueueTrack.origin` is the container that the item was played from, from server
   2.11. It is null on an older server, for a single track and for a live stream. The stream details
   dialog shows it. It opens the container only if `opensItemDetails` is true. Add a type to
@@ -372,6 +400,17 @@ actual class PlatformFeature {
   `message`. Voice has no upload endpoint: raw s16le PCM streams live over `/live_announcement`
   (WebSocket) or the `live_announcement` data channel (WebRTC). Closing the link ends the clip, so
   never cancel a session early. The platform microphone is the `MicrophoneCapture` Koin binding.
+  Both platforms record with no voice processing. Android uses `VOICE_RECOGNITION`, because
+  `VOICE_COMMUNICATION` cuts the speech band. Phones record speech at different levels, so the
+  Speak tab has a microphone boost from 0 to +24 dB (default +12). `applyMicGain` applies it to each
+  frame, with a soft limiter above about −2 dBFS. The boost and the last tab of the dialog are local
+  settings (`SettingsRepository`). The chime switch is also a local setting for all players. Until
+  the user changes the switch, the dialog shows the `tts_pre_announce` value of the player.
+  The dialog loads the player config once (`PlayerAnnouncementConfig`). The server clamps a custom
+  volume into `announce_volume_min` and `announce_volume_max` (15 and 75 by default), so the slider
+  shows that range only. Before server 2.11 (`SERVER_2_11_SCHEMA`), the server ignores a custom
+  volume when `announce_volume_strategy` is `none`, so the dialog disables "Custom volume" and
+  tells the user why. From 2.11, the server applies a custom volume under `none` too.
 - **Device audio source**: on Android 10 and newer, the app sends the audio of other apps to the server, and the
   server plays it on a player. The device is then a live input: the local player offers the Sendspin `source@v1` role
   on its own connection, only while a share runs. `DeviceAudioShare` (`data/share/`) is the platform capture, and

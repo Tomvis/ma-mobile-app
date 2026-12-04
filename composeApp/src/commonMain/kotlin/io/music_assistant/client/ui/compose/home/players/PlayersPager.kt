@@ -105,6 +105,7 @@ import io.music_assistant.client.data.model.client.waveformKey
 import io.music_assistant.client.data.play.PlayMode
 import io.music_assistant.client.data.repository.QueueOverlayRepository
 import io.music_assistant.client.data.share.DeviceAudioRouter
+import io.music_assistant.client.settings.TimelineEndLabel
 import io.music_assistant.client.ui.alphaOn
 import io.music_assistant.client.ui.compose.common.CenteredThreeSlotRow
 import io.music_assistant.client.ui.compose.common.DataState
@@ -125,6 +126,8 @@ import io.music_assistant.client.ui.compose.common.icons.VolumeIcon
 import io.music_assistant.client.ui.compose.common.icons.VolumeMutedIcon
 import io.music_assistant.client.ui.compose.common.ignoreDragsFromBottomGestureZone
 import io.music_assistant.client.ui.compose.common.items.navigationOptions
+import io.music_assistant.client.ui.compose.common.items.rememberShareLinkLauncher
+import io.music_assistant.client.ui.compose.common.items.shareLinkMenuOption
 import io.music_assistant.client.ui.compose.common.rememberAnimatedPlayerColors
 import io.music_assistant.client.ui.compose.common.rememberDynamicColorsEnabled
 import io.music_assistant.client.ui.compose.common.rememberExtractedColorsSource
@@ -248,6 +251,7 @@ fun PlayersPager(
         val repeatLocksAutoplay by homeScreenViewModel.repeatLocksAutoplay
             .collectAsStateWithLifecycle()
         val showWaveform by homeScreenViewModel.showWaveform.collectAsStateWithLifecycle()
+        val timelineEndLabel by homeScreenViewModel.timelineEndLabel.collectAsStateWithLifecycle()
         val waveformSupported by homeScreenViewModel.waveformSupported.collectAsStateWithLifecycle()
         val announcementAvailability by koinInject<AnnouncementRepository>().availability
             .collectAsStateWithLifecycle()
@@ -295,6 +299,7 @@ fun PlayersPager(
                 navigateToItem(it)
                 onClose()
             },
+            onRequestChange = { dialogRequest = it },
             onDismiss = { dialogRequest = null },
         )
 
@@ -578,6 +583,7 @@ fun PlayersPager(
                                                 request = request,
                                                 players = playerDataList,
                                                 homeScreenViewModel = homeScreenViewModel,
+                                                onRequestChange = { dialogRequest = it },
                                                 onDismiss = { dialogRequest = null },
                                                 modifier = pageModifier,
                                             )
@@ -587,6 +593,9 @@ fun PlayersPager(
                                 onPlaybackSpeedClick = onPlaybackSpeedClick,
                                 onChooseArtist = onChooseArtist,
                                 chapterProgressEnabled = chapterProgressEnabled,
+                                onChapterProgressChange = homeScreenViewModel::setChapterProgress,
+                                timelineEndLabel = timelineEndLabel,
+                                onTimelineEndLabelChange = homeScreenViewModel::setTimelineEndLabel,
                                 waveform = waveform,
                                 waveformToggleAvailable = waveformSupported && currentTrack != null,
                                 queueDjMenu = player.queueId?.let { queueDjState?.menuFor(it) },
@@ -700,6 +709,9 @@ private fun ExpandedPlayerPage(
     onAudioChainClick: () -> Unit = {},
     onPlaybackSpeedClick: () -> Unit = {},
     chapterProgressEnabled: Boolean = true,
+    onChapterProgressChange: (Boolean) -> Unit = {},
+    timelineEndLabel: TimelineEndLabel = TimelineEndLabel.DURATION,
+    onTimelineEndLabelChange: (TimelineEndLabel) -> Unit = {},
     waveform: List<Float>? = null,
     // Whether the overflow menu offers the waveform toggle: a track on a server with waveforms.
     waveformToggleAvailable: Boolean = false,
@@ -939,6 +951,9 @@ private fun ExpandedPlayerPage(
                                 livePositionFlow = livePositionFlow,
                                 bufferedAheadSecFlow = bufferedAheadSecFlow,
                                 chapterProgressEnabled = chapterProgressEnabled,
+                                onChapterProgressChange = onChapterProgressChange,
+                                timelineEndLabel = timelineEndLabel,
+                                onTimelineEndLabelChange = onTimelineEndLabelChange,
                                 waveform = waveform,
                                 navigateToItem = navigateAndClose,
                                 onChooseArtist = onChooseArtist,
@@ -1345,6 +1360,7 @@ private fun PlayerOverflowMenu(
             player = if (currentPlayer.isLocal) DeepLinkBus.LOCAL_PLAYER else currentPlayer.playerId,
         )
     }
+    val shareLink = rememberShareLinkLauncher()?.let { shareLinkMenuOption(currentTrack, it) }
     val trackActions = buildList {
         currentTrack?.takeIf { onAddToPlaylist != null }?.let { track ->
             add(
@@ -1355,6 +1371,7 @@ private fun PlayerOverflowMenu(
                 ),
             )
         }
+        shareLink?.let(::add)
         copyPlayLink?.let(::add)
         addAll(navigationOptions)
     }

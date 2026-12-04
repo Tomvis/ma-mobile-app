@@ -20,7 +20,6 @@ object APICommands {
     // An empty engine list means the server cannot speak a typed message (schema 46+).
     const val PLAYERS_CMD_PLAY_ANNOUNCEMENT = "$PLAYERS_CMD/play_announcement"
     const val PLAYERS_TTS_ENGINES = "players/tts_engines"
-    const val CONFIG_PLAYERS_GET_VALUE = "config/players/get_value"
     const val CONFIG_PLAYERS_GET = "config/players/get"
     const val CONFIG_PLAYERS_SAVE = "config/players/save"
 
@@ -159,6 +158,10 @@ object APICommands {
     const val AI_RADIO_HOSTS_LIST = "ai_radio/hosts/list"
     const val AI_RADIO_QUEUE_DJ_STATUS = "ai_radio/queue_dj/status"
     const val AI_RADIO_QUEUE_DJ_SET = "ai_radio/queue_dj/set"
+
+    // Optional Share Links plugin.
+    const val SHARE_ITEM = "share/item"
+    const val SHARE_GENERATE = "share/generate"
 
     // Party plugin (optional provider, domain "party"): the host side of guest access.
     const val PARTY_URL = "party/url"

@@ -129,8 +129,6 @@ import musicassistantclient.composeapp.generated.resources.settings_server_base_
 import musicassistantclient.composeapp.generated.resources.settings_server_base_path_hint
 import musicassistantclient.composeapp.generated.resources.settings_server_host
 import musicassistantclient.composeapp.generated.resources.settings_server_host_invalid
-import musicassistantclient.composeapp.generated.resources.settings_share_crash_logs
-import musicassistantclient.composeapp.generated.resources.settings_share_logs
 import musicassistantclient.composeapp.generated.resources.settings_ssl_tls
 import musicassistantclient.composeapp.generated.resources.settings_version_info
 import musicassistantclient.composeapp.generated.resources.settings_webrtc_description
@@ -144,19 +142,11 @@ import org.publicvalue.multiplatform.qrcode.ScannerWithPermissions
 
 @Composable
 fun SettingsScreen(goHome: () -> Unit) {
+    val viewModel = koinViewModel<SettingsViewModel>()
     val themeViewModel = koinViewModel<ThemeViewModel>()
     val theme = themeViewModel.theme.collectAsStateWithLifecycle(ThemeSetting.FollowSystem)
-    val viewModel = koinViewModel<SettingsViewModel>()
-    val savedConnectionInfo by viewModel.savedConnectionInfo.collectAsStateWithLifecycle()
-    val sessionState by viewModel.sessionState.collectAsStateWithLifecycle()
-    val sendspinViewModel = koinViewModel<SendspinSettingsViewModel>()
-    val sendspinEnabled by sendspinViewModel.enabled.collectAsStateWithLifecycle()
-    val sendspinDraft by sendspinViewModel.draft.collectAsStateWithLifecycle()
-    val isSendspinSavable by sendspinViewModel.isSavable.collectAsStateWithLifecycle()
-    val isSendspinResettable by sendspinViewModel.isResettable.collectAsStateWithLifecycle()
-    val isSendspinConfirmationPending by sendspinViewModel.isConfirmationPending.collectAsStateWithLifecycle()
-    val hasCrashLog by viewModel.hasCrashLog.collectAsStateWithLifecycle()
-    val isPreparingShare by viewModel.isPreparingShare.collectAsStateWithLifecycle()
+    val sendspinSettingsViewModel = koinViewModel<SendspinSettingsViewModel>()
+    val sendspinEnabled by sendspinSettingsViewModel.enabled.collectAsStateWithLifecycle()
 
     BackHandler(enabled = true) {
         goHome()
@@ -200,27 +190,9 @@ fun SettingsScreen(goHome: () -> Unit) {
                     .windowInsetsPadding(WindowInsets.navigationBars),
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                AboutSettingsSection(viewModel.appVersion)
-
-                ConnectionSettingsSection(
-                    sessionState = sessionState,
-                    connectionInfo = savedConnectionInfo,
-                    onDisconnect = { viewModel.disconnect() },
-                )
-
-                SendspinSettingsSection(
-                    enabled = sendspinEnabled,
-                    settings = sendspinDraft,
-                    isSavable = isSendspinSavable,
-                    isResettable = isSendspinResettable,
-                    isConfirmationPending = isSendspinConfirmationPending,
-                    onEnabledChanged = sendspinViewModel::setEnabled,
-                    onSettingsChange = sendspinViewModel::update,
-                    onSave = sendspinViewModel::save,
-                    onReset = sendspinViewModel::reset,
-                    onConfirm = sendspinViewModel::confirm,
-                    onDismiss = sendspinViewModel::dismiss,
-                )
+                AboutSettingsSection()
+                ConnectionSettingsSection(viewModel)
+                SendspinSettingsSection(sendspinSettingsViewModel)
 
                 // Car options route to the local player — only meaningful when
                 // it's reachable (authenticated) and enabled.
@@ -231,29 +203,8 @@ fun SettingsScreen(goHome: () -> Unit) {
                 // Fork (HW-65): no accent picker (InterfaceSettingsSection); the home palette replaces the whole scheme.
                 HomeThemeSection() // Fork (HW-65)
                 HomeLanguageSection() // Fork (HW-191)
-
-                // Misc settings - always visible
-                val allowLandscape by viewModel.allowLandscapeOnAllDevices
-                    .collectAsStateWithLifecycle()
-                val volumeKeysControlPlayer by viewModel.volumeKeysControlSelectedPlayer
-                    .collectAsStateWithLifecycle()
-
-                MiscSettingsSection(
-                    allowLandscape = allowLandscape,
-                    onAllowLandscapeChange = { viewModel.setAllowLandscapeOnAllDevices(it) },
-                    volumeKeysControlPlayer = volumeKeysControlPlayer,
-                    onVolumeKeysControlPlayerChange = { viewModel.setVolumeKeysControlSelectedPlayer(it) },
-                )
-
-                val shareLogsTitle = stringResource(Res.string.settings_share_logs)
-                val shareCrashLogsTitle = stringResource(Res.string.settings_share_crash_logs)
-                LogsSection(
-                    onShareLogs = { viewModel.shareLogs(shareLogsTitle) },
-                    hasCrashLog = hasCrashLog,
-                    isPreparingShare = isPreparingShare,
-                    onShareCrashLog = { viewModel.shareCrashLog(shareCrashLogsTitle) },
-                    onDeleteCrashLog = { viewModel.deleteCrashLog() },
-                )
+                MiscSettingsSection(viewModel)
+                LogsSection()
 
                 Spacer(modifier = Modifier.size(16.dp))
             }

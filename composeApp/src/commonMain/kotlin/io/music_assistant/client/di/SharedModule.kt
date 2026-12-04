@@ -36,6 +36,7 @@ import io.music_assistant.client.data.repository.ProviderRepository
 import io.music_assistant.client.data.repository.QueueOverlayRepository
 import io.music_assistant.client.data.repository.SendspinDelayRepository
 import io.music_assistant.client.data.repository.ServiceClientMediaItemRepository
+import io.music_assistant.client.data.repository.ShareRepository
 import io.music_assistant.client.data.repository.WaveformRepository
 import io.music_assistant.client.data.share.DeviceAudioRouter
 import io.music_assistant.client.data.share.DeviceAudioShare
@@ -80,6 +81,7 @@ import io.music_assistant.client.ui.compose.search.SearchViewModel
 import io.music_assistant.client.ui.compose.settings.CarActionsViewModel
 import io.music_assistant.client.ui.compose.settings.CarDspViewModel
 import io.music_assistant.client.ui.compose.settings.DefaultClickActionsViewModel
+import io.music_assistant.client.ui.compose.settings.LogsViewModel
 import io.music_assistant.client.ui.compose.settings.SendspinSettingsViewModel
 import io.music_assistant.client.ui.compose.settings.SettingsViewModel
 import io.music_assistant.client.ui.language.HomeLanguageRepository
@@ -256,6 +258,7 @@ fun sharedModule(
                 scope = scope,
             )
         }
+        single { ShareRepository(get()) }
         single<MediaItemRepository> { ServiceClientMediaItemRepository(get(), get()) }
         single {                            // Sole refresh_item sender; refreshes outlive the page
             ItemRefresher(
@@ -296,8 +299,9 @@ fun sharedModule(
         viewModelOf(::ThemeViewModel)
         factory { BackgroundRestrictionViewModel(get(), get(), get()) }
         factory { SchemaVersionWarningViewModel(get()) }
-        factory { ActionsViewModel(get(), get(), get(), get()) }
-        factory { SettingsViewModel(get(), get(), get(), get(), get(), get(), get()) }
+        factory { ActionsViewModel(get(), get(), get(), get(), get()) }
+        factory { SettingsViewModel(get(), get(), get(), get()) }
+        factory { LogsViewModel(get(), get()) }
         factory {
             val mainDataSource = get<MainDataSource>()
             SendspinSettingsViewModel(

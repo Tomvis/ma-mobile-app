@@ -56,6 +56,8 @@ import io.music_assistant.client.data.model.client.Chapter
 import io.music_assistant.client.data.model.client.ClickContext
 import io.music_assistant.client.data.model.client.ImageType
 import io.music_assistant.client.data.model.client.MediaType
+import io.music_assistant.client.data.model.client.NewPlaylist
+import io.music_assistant.client.data.model.client.PlaylistTarget
 import io.music_assistant.client.data.model.client.ProviderDetails
 import io.music_assistant.client.data.model.client.SortField
 import io.music_assistant.client.data.model.client.SortOption
@@ -130,6 +132,7 @@ import io.music_assistant.client.ui.theme.AppTheme
 import kotlinx.coroutines.flow.StateFlow
 import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.album_disc_header
+import musicassistantclient.composeapp.generated.resources.album_disc_header_with_subtitle
 import musicassistantclient.composeapp.generated.resources.artist_section_albums
 import musicassistantclient.composeapp.generated.resources.artist_section_all_audiobooks
 import musicassistantclient.composeapp.generated.resources.artist_section_appears_on
@@ -183,6 +186,7 @@ fun ItemDetailsScreen(
         onNavigateToList = onNavigateToList,
         geEditablePlaylists = actionsViewModel::getEditablePlaylists,
         createPlaylist = actionsViewModel::createPlaylist,
+        playlistTargets = actionsViewModel::getPlaylistTargets,
         addToPlaylist = actionsViewModel::addToPlaylist,
         onLibraryClick = actionsViewModel::onLibraryClick,
         onFavoriteChange = actionsViewModel::onFavoriteChange,
@@ -221,7 +225,8 @@ fun ItemDetails(
     onNavigateToList: (String, ItemList, ClickContext) -> Unit = { _, _, _ -> },
     geEditablePlaylists: suspend () -> List<Playlist> = suspend { emptyList() },
     fetchColors: ExtractedColorsSource? = null,
-    createPlaylist: suspend (String) -> Playlist? = { null },
+    createPlaylist: suspend (NewPlaylist) -> Playlist? = { null },
+    playlistTargets: () -> List<PlaylistTarget> = { emptyList() },
     addToPlaylist: (List<String>, Playlist) -> Unit = { _, _ -> },
     onLibraryClick: (AppMediaItem) -> Unit = {},
     onFavoriteChange: (AppMediaItem, Boolean?) -> Unit = { _, _ -> },
@@ -257,8 +262,10 @@ fun ItemDetails(
             addToPlaylist(itemUris, playlist)
         }
 
-        override suspend fun createPlaylist(name: String): Playlist? =
-            createPlaylist(name)
+        override fun getPlaylistTargets(): List<PlaylistTarget> = playlistTargets()
+
+        override suspend fun createPlaylist(playlist: NewPlaylist): Playlist? =
+            createPlaylist(playlist)
     }
 
     val libraryActions = object : LibraryActions {
@@ -1120,10 +1127,13 @@ private fun PlayablesTabContent(
             if (sectionByDisc) {
                 tracks.forEachIndexed { index, track ->
                     // Gate guarantees a non-null disc; Original sort keeps discs contiguous.
-                    val disc = (track as? Track)?.discNumber ?: return@forEachIndexed
+                    val albumTrack = track as? Track ?: return@forEachIndexed
+                    val disc = albumTrack.discNumber ?: return@forEachIndexed
                     val prevDisc = (tracks.getOrNull(index - 1) as? Track)?.discNumber
                     if (index == 0 || disc != prevDisc) {
-                        fullSpanItem("disc-header-$disc") { DiscHeader(disc, controlTint) }
+                        fullSpanItem("disc-header-$disc") {
+                            DiscHeader(disc, albumTrack.discSubtitle, controlTint)
+                        }
                     }
                     item(key = trackKeys[index], span = listSpan) { trackItem(track) }
                 }
@@ -1142,9 +1152,13 @@ private fun PlayablesTabContent(
 }
 
 @Composable
-private fun DiscHeader(disc: Int, controlTint: Color) {
+private fun DiscHeader(disc: Int, subtitle: String?, controlTint: Color) {
+    val discLabel = stringResource(Res.string.album_disc_header, disc)
+    val label = subtitle?.trim()?.takeIf { it.isNotEmpty() }?.let {
+        stringResource(Res.string.album_disc_header_with_subtitle, discLabel, it)
+    } ?: discLabel
     Text(
-        text = stringResource(Res.string.album_disc_header, disc),
+        text = label,
         style = MaterialTheme.typography.titleSmall,
         color = controlTint,
         modifier = Modifier.padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 8.dp),

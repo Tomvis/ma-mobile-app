@@ -4,6 +4,7 @@ import io.music_assistant.client.api.Request.Library.recommendations
 import io.music_assistant.client.data.factory.toLyricsRequestArg
 import io.music_assistant.client.data.factory.toMarkMediaItem
 import io.music_assistant.client.data.model.client.MediaType
+import io.music_assistant.client.data.model.client.NewPlaylist
 import io.music_assistant.client.data.model.client.QueueOption
 import io.music_assistant.client.data.model.client.ReceptionFilter
 import io.music_assistant.client.data.model.client.RepeatMode
@@ -251,15 +252,6 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
 
         fun ttsEngines() = Request(command = APICommands.PLAYERS_TTS_ENGINES)
 
-        /** The player's own "chime before an announcement" setting, which the dialog starts from. */
-        fun announcementChime(playerId: String) = Request(
-            command = APICommands.CONFIG_PLAYERS_GET_VALUE,
-            args = buildJsonObject {
-                put("player_id", JsonPrimitive(playerId))
-                put("key", JsonPrimitive("tts_pre_announce"))
-            },
-        )
-
         /** The full config of [playerId], with every entry that the player offers right now. */
         fun config(playerId: String) = Request(
             command = APICommands.CONFIG_PLAYERS_GET,
@@ -466,10 +458,14 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
             },
         )
 
-        fun create(name: String) = Request(
+        fun create(playlist: NewPlaylist) = Request(
             command = APICommands.MUSIC_PLAYLISTS_CREATE_PLAYLIST,
             args = buildJsonObject {
-                put("name", JsonPrimitive(name.trim()))
+                put("name", JsonPrimitive(playlist.name.trim()))
+                playlist.target?.let { put("provider_instance_or_domain", JsonPrimitive(it.instanceId)) }
+                playlist.mediaTypes.takeIf { it.isNotEmpty() }?.let { types ->
+                    put("media_types", JsonArray(types.map { JsonPrimitive(it.serverValue) }))
+                }
             },
         )
 
@@ -1362,6 +1358,18 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
                 put("queue_id", JsonPrimitive(queueId))
                 put("host_id", hostId?.let(::JsonPrimitive) ?: JsonNull)
             },
+        )
+    }
+
+    data object Share {
+        fun item(uri: String) = Request(
+            command = APICommands.SHARE_ITEM,
+            args = buildJsonObject { put("uri", JsonPrimitive(uri)) },
+        )
+
+        fun generate(uri: String) = Request(
+            command = APICommands.SHARE_GENERATE,
+            args = buildJsonObject { put("uri", JsonPrimitive(uri)) },
         )
     }
 
