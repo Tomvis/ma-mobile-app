@@ -115,6 +115,9 @@ dependencies {
     implementation(libs.androidx.wear.ongoing)
     // The phone app sends the server and the token through the Data Layer (`PhoneLinkStore`).
     implementation(libs.play.services.wearable)
+    // Fork (HW-400): play-services-wearable pulls fragment 1.2.4, which fails lintVital
+    // (InvalidFragmentVersionForActivityResult) on release builds.
+    implementation(libs.androidx.fragment)
     implementation(libs.kotlinx.coroutines.play.services)
     implementation(libs.androidx.wear.compose.material3)
     implementation(libs.androidx.wear.compose.foundation)

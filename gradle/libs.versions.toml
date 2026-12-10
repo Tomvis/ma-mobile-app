@@ -1,4 +1,5 @@
 [versions]
+androidx-fragment = "1.9.1"
 agp = "9.5.3"
 # The R8 that AGP 9.5.3 bundles (9.5.29) miscompiles `ExpandedPlayerPage`: ART rejects the
 # method on start (VerifyError, R8 bug b/582226640, fixed in 9.5.31). The root build script
@@ -73,6 +74,7 @@ bouncycastle = "1.85.2"
 
 
 [libraries]
+androidx-fragment = { module = "androidx.fragment:fragment", version.ref = "androidx-fragment" }
 r8 = { module = "com.android.tools:r8", version.ref = "r8" }
 kermit = { module = "co.touchlab:kermit", version.ref = "kermit" }
 kotlin-test = { module = "org.jetbrains.kotlin:kotlin-test", version.ref = "kotlin" }
