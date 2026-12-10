@@ -34,6 +34,10 @@ enum class SortField(
     TPS_RATING("tps_rating", "TPS", defaultDescending = true),
     LISTEN_LATER_ADDED_AT("listen_later_added_at", "Date saved for later", defaultDescending = true),
 
+    // Server 2.11 only: the album and playlist track listings (`LibrarySortRepository.trackListingMenu`).
+    TRACK_NUMBER("track_number", "Track number"),
+    ALBUM_NAME("album_name", "Album"),
+
     // Client-only: podcast episodes sort on the client.
     RELEASE_DATE("release_date", "Release date"),
     ;

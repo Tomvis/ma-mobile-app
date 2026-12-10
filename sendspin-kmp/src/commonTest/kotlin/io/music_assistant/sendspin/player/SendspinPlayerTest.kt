@@ -15,15 +15,18 @@ import io.music_assistant.sendspin.api.LocalPlayerConfig
 import io.music_assistant.sendspin.api.MonotonicClock
 import io.music_assistant.sendspin.api.PlayerEvent
 import io.music_assistant.sendspin.api.PlayerState
+import io.music_assistant.sendspin.api.SampleRateRange
 import io.music_assistant.sendspin.api.SendspinDeps
 import io.music_assistant.sendspin.api.SourceConfig
 import io.music_assistant.sendspin.api.StopCause
+import io.music_assistant.sendspin.api.VolumeControl
 import io.music_assistant.sendspin.api.WarningCode
 import io.music_assistant.sendspin.api.WireVersion
 import io.music_assistant.sendspin.fakes.FakeDecoderFactory
 import io.music_assistant.sendspin.fakes.FakeNoiseServer
 import io.music_assistant.sendspin.fakes.FakeSink
 import io.music_assistant.sendspin.fakes.FakeTransport
+import io.music_assistant.sendspin.fakes.FakeVolumeControl
 import io.music_assistant.sendspin.identity.FakeSendspinKeyStore
 import io.music_assistant.sendspin.identity.SendspinTrustStore
 import io.music_assistant.sendspin.noise.SendspinPsk
@@ -76,6 +79,7 @@ internal abstract class SendspinPlayerScenarios(protected val wire: WireVersion)
         private val unpairedAccess: Boolean,
         private val sharedPsk: ByteArray?,
         source: SourceConfig?,
+        volume: VolumeControl?,
         private val encoders: EncoderFactory?,
         private val create: Harness.(StateFlow<LocalPlayerConfig?>, SendspinDeps, CoroutineScope) -> SendspinPlayerApi,
     ) {
@@ -99,6 +103,7 @@ internal abstract class SendspinPlayerScenarios(protected val wire: WireVersion)
                 bufferSeconds = 30,
                 userDelayMs = 0,
                 source = source,
+                volume = volume,
             ),
         )
         val online = MutableStateFlow(true)
@@ -190,14 +195,21 @@ internal abstract class SendspinPlayerScenarios(protected val wire: WireVersion)
         unpairedAccess: Boolean = true,
         sharedPsk: ByteArray? = null,
         source: SourceConfig? = null,
+        volume: VolumeControl? = null,
         encoders: EncoderFactory? = null,
         create: Harness.(StateFlow<LocalPlayerConfig?>, SendspinDeps, CoroutineScope) -> SendspinPlayerApi =
             { config, deps, scope -> SendspinPlayer(config, deps, scope) },
         block: suspend TestScope.(Harness) -> Unit,
     ) = runTest {
-        val h = Harness(this, unpairedAccess, sharedPsk, source, encoders, create)
+        val h = Harness(this, unpairedAccess, sharedPsk, source, volume, encoders, create)
         h.start()
         block(h)
+    }
+
+    /** A player that offers a [FakeVolumeControl] at volume 40, unmuted. */
+    protected fun volumeTest(block: suspend TestScope.(Harness, FakeVolumeControl) -> Unit) {
+        val control = FakeVolumeControl()
+        playerTest(volume = control) { h -> block(h, control) }
     }
 
     private fun assertWithin(expected: Long, actual: Long, toleranceMicros: Long, what: String) =
@@ -580,6 +592,23 @@ internal abstract class SendspinPlayerScenarios(protected val wire: WireVersion)
         }
         assertEquals(listOf("flac24", "flac16", "flac24", "flac16", "pcm16"), formats)
         assertEquals(30 * 288_000, support.getValue("buffer_capacity").jsonPrimitive.content.toInt())
+    }
+
+    @Test
+    fun aSampleRateRangeChangeRestartsWithTheHighRatesAndABufferSizedFor192kHz() = playerTest { h ->
+        h.connectServer()
+        h.awaitConnected()
+        h.config.value = h.config.value?.copy(sampleRates = SampleRateRange.HIGH)
+        runCurrent()
+        val server = h.connectServer()
+        assertEquals(2, h.handedOut.size, "the new rates need a new hello")
+        val support = SendspinJson.parseToJsonElement(server.clientHello ?: "").jsonObject
+            .getValue("payload").jsonObject.getValue("player@v1_support").jsonObject
+        val rates = support.getValue("supported_formats").jsonArray.map {
+            it.jsonObject.getValue("sample_rate").jsonPrimitive.content.toInt()
+        }
+        assertEquals(listOf(48_000, 44_100, 88_200, 96_000, 176_400, 192_000, 48_000), rates)
+        assertEquals(30 * 768_000, support.getValue("buffer_capacity").jsonPrimitive.content.toInt())
     }
 
     @Test

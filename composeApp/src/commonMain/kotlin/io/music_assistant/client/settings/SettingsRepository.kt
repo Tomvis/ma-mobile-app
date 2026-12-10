@@ -2,7 +2,6 @@ package io.music_assistant.client.settings
 
 import com.russhwolf.settings.Settings
 import io.music_assistant.client.api.ConnectionInfo
-import io.music_assistant.client.data.model.client.ClickContext
 import io.music_assistant.client.data.model.client.GenreEmptyFilter
 import io.music_assistant.client.data.model.client.ItemKind
 import io.music_assistant.client.data.model.client.LibraryFilters
@@ -12,9 +11,9 @@ import io.music_assistant.client.data.model.client.SortField
 import io.music_assistant.client.data.model.client.SortOption
 import io.music_assistant.client.data.model.client.SubItemContext
 import io.music_assistant.client.ui.theme.AccentColor
-import io.music_assistant.client.ui.theme.ThemeSetting
 import io.music_assistant.client.utils.myJson
 import io.music_assistant.sendspin.api.AudioCodec
+import io.music_assistant.sendspin.api.SampleRateRange
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -85,18 +84,6 @@ class SettingsRepository(
             ?.takeIf { !secrets.hasKey(key) }
             ?.let { secrets.putBoolean(key, it) }
         settings.remove(key)
-    }
-
-    private val _theme = MutableStateFlow(
-        ThemeSetting.valueOf(
-            settings.getString("theme", ThemeSetting.FollowSystem.name),
-        ),
-    )
-    val theme = _theme.asStateFlow()
-
-    fun switchTheme(theme: ThemeSetting) {
-        settings.putString("theme", theme.name)
-        _theme.update { theme }
     }
 
     private val _accentColor = MutableStateFlow(
@@ -288,37 +275,6 @@ class SettingsRepository(
         _carTabsConfig.update { config }
     }
 
-    // Default click action keyed by item kind then context. JSON map of
-    // ItemKind.name -> (ClickContext.name -> DefaultClickAction.name). Absent keys
-    // resolve to PLAY_NOW at the call site (= the historic hard-coded behavior), so there's
-    // nothing to migrate.
-    private val _defaultClickActions = MutableStateFlow(loadDefaultClickActions())
-    val defaultClickActions = _defaultClickActions.asStateFlow()
-
-    private fun loadDefaultClickActions(): Map<ItemKind, Map<ClickContext, DefaultClickOption>> {
-        val raw = settings.getStringOrNull("default_click_actions") ?: return emptyMap()
-        return runCatching {
-            myJson.decodeFromString<Map<String, Map<String, String>>>(raw).mapNotNull { (k, perContext) ->
-                val kind = runCatching { ItemKind.valueOf(k) }.getOrNull() ?: return@mapNotNull null
-                kind to perContext.mapNotNull { (c, v) ->
-                    val ctx = runCatching { ClickContext.valueOf(c) }.getOrNull() ?: return@mapNotNull null
-                    val action = runCatching { DefaultClickOption.valueOf(v) }.getOrNull() ?: return@mapNotNull null
-                    ctx to action
-                }.toMap()
-            }.toMap()
-        }.getOrDefault(emptyMap())
-    }
-
-    /** Replaces the per-context table for a single [kind]; other kinds are preserved. */
-    fun setDefaultClickActions(kind: ItemKind, perContext: Map<ClickContext, DefaultClickOption>) {
-        val updated = _defaultClickActions.value.toMutableMap().apply { put(kind, perContext) }
-        val encoded = myJson.encodeToString(
-            updated.entries.associate { (k, m) -> k.name to m.entries.associate { it.key.name to it.value.name } },
-        )
-        settings.putString("default_click_actions", encoded)
-        _defaultClickActions.update { updated }
-    }
-
     // Car (Android Auto / CarPlay) per-kind tap action. JSON map ItemKind.name ->
     // DefaultClickAction.name. Absent keys resolve to PLAY_NOW at the call site (= today's
     // hard-coded REPLACE-on-tap), so there's nothing to migrate.
@@ -504,6 +460,9 @@ class SettingsRepository(
             codecPreference = storedCodecOrPinnedDefault(),
             bitDepth = settings.getInt("sendspin_bit_depth", BIT_DEPTH_DEFAULT)
                 .takeIf { it == BIT_DEPTH_HI_RES } ?: BIT_DEPTH_DEFAULT,
+            sampleRates = settings.getStringOrNull("sendspin_sample_rates")
+                ?.let { name -> SampleRateRange.entries.firstOrNull { it.name == name } }
+                ?: SampleRateRange.STANDARD,
             connectionOverride = SendspinConnectionSettings(
                 // Migration logic: if user has custom host or non-default port, they're using custom connection
                 enabled = settings.getBooleanOrNull("sendspin_use_custom_connection") ?: run {
@@ -522,6 +481,7 @@ class SettingsRepository(
                     ?.let { name -> SendspinConnectionAuth.entries.firstOrNull { it.name == name } }
                     ?: SendspinConnectionAuth.MUSIC_ASSISTANT,
             ),
+            serverVolume = settings.getBoolean("sendspin_server_volume", false),
         ),
     )
     val sendspinPlayerSettings = _sendspinPlayerSettings.asStateFlow()
@@ -548,6 +508,8 @@ class SettingsRepository(
         settings.remove("sendspin_buffer_capacity_mb") // Replaced by the seconds above.
         settings.putString("sendspin_codec_preference", value.codecPreference.name)
         settings.putInt("sendspin_bit_depth", value.bitDepth)
+        settings.putString("sendspin_sample_rates", value.sampleRates.name)
+        settings.putBoolean("sendspin_server_volume", value.serverVolume)
         with(value.connectionOverride) {
             settings.putBoolean("sendspin_use_custom_connection", enabled)
             settings.putBoolean("sendspin_use_tls", tls)
@@ -784,6 +746,8 @@ class SettingsRepository(
             }
             settings.remove(legacyKey)
         }
+        // A tap follows the user's click actions on the server, so the local tap table is unused.
+        settings.remove("default_click_actions")
     }
 
     private val viewModeFlows = mutableMapOf<MediaType, MutableStateFlow<ViewMode>>()
@@ -895,6 +859,18 @@ class SettingsRepository(
 
     fun setSortOption(context: SubItemContext, option: SortOption) {
         settings.putString("sort_sub_${context.name}", serializeSortOption(option))
+    }
+
+    /**
+     * The server sort of an album or playlist track listing (server 2.11). A key of its own, so a
+     * client-side choice that an older app version stored for the context does not come back.
+     * Resolve it against the server offers before use.
+     */
+    fun getListingSort(context: SubItemContext): SortOption? =
+        settings.getStringOrNull("sort_listing_${context.name}")?.let { parseSortOption(it) }
+
+    fun setListingSort(context: SubItemContext, option: SortOption) {
+        settings.putString("sort_listing_${context.name}", serializeSortOption(option))
     }
 
     private fun serializeSortOption(option: SortOption) = "${option.field.name}:${option.descending}"

@@ -71,6 +71,26 @@ actual class PlatformFeature {
   selects the method from the schema (`SERVER_2_11_SCHEMA`), so load these three lists through it,
   also on the car surfaces. `library_items` already
   returns slim summary items by default.
+- **Queue items**: no code path loads a whole queue. A queue in radio mode can hold 17 000 items,
+  and the whole list is tens of megabytes of objects. `QueueItemsStore` (`data/repository/`) loads
+  `player_queues/items` in pages of 50 by absolute index, like the web frontend, and keeps them in
+  `QueueItems` (`data/model/client/`): a sparse map from queue index to `QueueTrack`, with the
+  length of the queue (`itemCount`). `Queue.items` is this map, joined into every row of the queue
+  by `mergePlayerDataList` and into `MainDataSource.localPlayer`. A consumer names the rows it
+  shows with a `QueueWindow` (`MainDataSource.setQueueWindow`), and the store loads the pages that
+  a window intersects and drops the pages that no window keeps, plus one page on each side. So a
+  queue that nobody shows costs nothing. `queue_items_updated`, `queue_added` and the queue
+  snapshot call `invalidate`: the wanted pages load again, an answer of the old generation is
+  dropped, the rows past the new length go at once, and the other rows stay until their page
+  comes back. `CollapsibleQueue` sizes its list by `itemCount` with `QueueRowLayout`, shows a
+  placeholder row for an index that is not loaded, reports its visible rows plus an overscan as
+  its window, and ends the window when it leaves the composition. The "X of N" label and the
+  played shading use `currentIndex` and `itemCount` of `QueueInfo`, and a drag moves the loaded
+  rows with `QueueItems.moved` until the server echo. The media session, Android Auto and CarPlay
+  get `PlayerData.systemQueueRows`: the loaded rows of `QueueWindow.system`, 20 items before the
+  current item and 100 after it, which `MainDataSource` keeps loaded for the local player and
+  the now-playing player. The client does not drop a queue row of a deleted library item, because
+  the server keeps and plays it. `FakeServiceClient` slices the list by `offset` and `limit`.
 - **Collections**: an audiobook series is `MediaType.COLLECTION` (`MediaCollection`, books in `items`). The
   server returns series rows only when `library_items` gets `collapse_collections`. The Audiobooks top bar sets
   it with the `SeriesGrouping` toggle, which is a display setting and not a filter. `music/audiobooks/get_collection`
@@ -103,7 +123,8 @@ actual class PlatformFeature {
 - **Play requests**: send every `player_queues/play_media` through `PlayDispatcher` (`data/play/`). Do not send it
   from a screen or from a car surface directly. The dispatcher runs each request in an app scope, because the server
   answers only after playback starts, and that can take tens of seconds. It sends one request for each queue at a
-  time. It drops a double tap, and a new "play" or "replace" request replaces a waiting one (`coalesce`).
+  time. It drops a double tap, and a new request that starts playback ("play", "replace" or no option) replaces a
+  waiting one (`coalesce`).
   Before a request leaves, the dispatcher calls `LocalPlayerAdapter.prepareQueue` with the queue id. For the local
   player, that lifts the hold and brings the audio link up first (see the link policy in the Sendspin section).
   If the media holds an audiobook or a series (`PlayRequest.playsAudiobook`), the dispatcher first sets the repeat
@@ -119,12 +140,26 @@ actual class PlatformFeature {
   `replace`, `next`, `add` and `replace_next` (insert after the current item and drop the rest; every server 2.x
   has it). `shuffle=true` ("Play shuffled") and `start_from_beginning` ("Play from beginning") are optional flags
   of `play_media`. An older server ignores an unknown argument, so `PlayMediaSupport` (`data/model/server/`)
-  gates each flag on its first schema, 52 and 40, and `LocalPlayMediaSupport` carries it to the menus and to
-  `ClickActionConfig`. Offer "Play shuffled" for the containers in `canPlayShuffled` only. Offer "Play from
-  beginning" for a podcast episode with progress only, because the server resets the resume point of an episode
-  and not of an audiobook. "Play from here to latest" is `PlayFromHere` in `ClickContext.PODCAST`, the episodes
-  tab of a podcast. The car bulk action `PLAY_SHUFFLED` has no schema gate, so a server before the flag plays
-  the container in order.
+  gates each flag on its first schema, 52 and 40, and `LocalPlayMediaSupport` carries it to the menus. Offer
+  "Play shuffled" for the containers in `canPlayShuffled` only. Offer "Play from beginning" for a podcast episode
+  with progress only, because the server resets the resume point of an episode and not of an audiobook.
+  "Play from here to latest" is `PlayFromHere` in `ClickContext.PODCAST`, the episodes tab of a podcast. The car
+  bulk action `PLAY_SHUFFLED` has no schema gate, so a server before the flag plays the container in order.
+- **Tap & play**: `TapSettings` (`data/`) decides what a tap on a list item does, like in the web app. Whether a
+  tap opens or plays an item is a choice of each user (`ClickActionPreference`): the user preferences
+  `click_action_<type>` (`browse` or `play`), which the web app shares, read on every server version through
+  `UserPreferences.clickActions`. A missing or unknown value uses the default of the type: tracks, radio stations
+  and podcast episodes play, the rest opens. A tap plays only for a user with `queues.control`. Settings → Tap & play sets
+  the choices, and only users with that scope see it. How a track tapped on an album or a playlist page plays
+  (`PlayActions`) is an admin setting: `MainDataSource` reads it once for each connection with
+  `config/core/get_value` (domain `player_queues`), after the scopes, because the command needs
+  `config.core.read`. Without the scope, or for a key whose call fails, the default `play_from_here` applies.
+  `MainDataSource.tapSettings` combines the two with the scopes. Compose reads `LocalTapSettings`, which `App`
+  provides. `tapActionFor` turns an item and its `LocalClickContext` into play or open. A tap that plays, and the
+  leading "Play" button of the item page, send `play_media` without `option`, so the server applies its default
+  queue option for the type. A track tapped on an album or a playlist page plays the container from that track,
+  unless the setting is `play_track`. A browsable item that plays on tap gets "Open" in its long-press menu.
+  Android Auto and CarPlay keep their own local actions (`CarActionPrefs`).
 - **Play deep link**: `musicassistant://app/play?uri=<uri>` and `https://www.music-assistant.io/app/play?uri=<uri>`
   play a media item. `uri` is a Music Assistant media uri, for example `library://radio/12`. `player` is optional.
   It takes a player id, a player name, or `local` for the built-in player of the device. Without it, the link
@@ -228,8 +263,19 @@ actual class PlatformFeature {
   `order_by`. The `SortConfig` default stays the list default while the server offers its field, so podcasts
   stay newest first. If the server does not offer it, the first server option is the default. A 2.11 server
   rejects a field that the list does not offer, so resolve the stored choice with
-  `LibrarySortMenu.resolve` before the request. Send a sort only as a `ListSort`. The sub-item lists (album
-  tracks, playlist tracks, episodes, artist lists) keep `SortConfig` and sort on the client.
+  `LibrarySortMenu.resolve` before the request. Send a sort only as a `ListSort`. The sub-item lists (episodes,
+  artist lists) keep `SortConfig` and sort on the client.
+- **Album and playlist track sort**: from server 2.11, the server sorts the track listing of an album or a
+  playlist. `LibrarySortRepository.trackListingMenu` gives the fields of `music/sort_options`, the server default
+  first. `ItemDetailsViewModel` sends the sort with `album_tracks` or `playlist_tracks` and keeps the order of the
+  answer. A sort change loads the list again. A play request of the page item sends the same sort to
+  `play_media` (`PlayRequest.sort`, schema 95), so the queue plays the order that the page shows. Without the
+  sort, the server plays the default order, and that order is different from the page. This also applies to
+  "play from here" on a track of the page. A play request of one track, a multi-select request and the requests
+  of the other surfaces send no sort, like the web frontend. The choice has its own settings key
+  (`getListingSort`), so a stored choice of an older app version does not come back. An older server, or a
+  failed load of the fields, gets the fixed `SortConfig` order and no chip. The disc headers of an album show
+  in the "Original" and "Track number" orders only.
 - **Library filters**: `LibraryFilters` (`data/model/client/`) is the filter set of one library list. The
   settings store one instance for each media type, and the list ViewModel reads it from the settings flow.
   Each field is one `library_items` argument that the server applies. Do not add a field for an argument
@@ -250,7 +296,11 @@ actual class PlatformFeature {
   Appears on and Discography, like the web frontend. Albums and Singles & EPs list the same sources: the
   library first, then each provider instance. `FetchArtistItemsUseCase` fetches each source once, and
   `ArtistReleases` splits the answer on the client by `album_type`, so the split works on server 2.10.
-  An `ItemList` keeps its `releases`, and `ItemList.select` applies them to "View all" too. Appears on
+  An `ItemList` keeps its `releases`, and `ItemList.select` applies them to "View all" too. When no
+  top-tracks source answers for a library artist, Top tracks falls back to the artist's own tracks
+  (`music/artists/artist_tracks` through `ItemList.ArtistTracks`; `ItemList.select` orders them
+  newest first by album year, so a reload keeps it) — a local files library has no top-tracks listing. A provider artist gets no fallback: on server 2.10
+  a provider without an artist-tracks endpoint would fetch every release's tracks. Appears on
   (`music/artists/artist_appears_on`) and Discography (`music/artists/discography`) need server 2.11
   (`supportsArtistAppearsOnAndDiscography`) and a library artist. The discography shows all release
   types. A release that no music provider has is an external `Album` (see External items). It is
@@ -280,7 +330,8 @@ actual class PlatformFeature {
   sends no change event. So write one key with `UserPreferences.update`. It gets the latest object from
   `auth/me`, changes the key, and sends the whole object. One mutex orders the reads and the writes. If
   the read fails, nothing is written. A change from another client between the read and the write is
-  lost. Recent searches (`search.recent`, 5 terms) and search sources (`search.sources`) use this path.
+  lost. Recent searches (`search.recent`, 5 terms), search sources (`search.sources`) and the click actions
+  (`click_action_<type>`) use this path.
 - **Search sources**: from schema 63 (`supportsSearchSources`, server 2.10.0), `music/search` takes
   `providers`, and the filter sheet shows a source picker instead of the "In library only" switch.
   `SearchSources` (`ui/compose/search/`) makes the choices like the web frontend: "library", one
@@ -319,6 +370,11 @@ actual class PlatformFeature {
   the subtitle. The phone gets the templates in `localizedSubtitle`. Android Auto and CarPlay load
   them once (`AutoLibrary`, `MediaSessionStrings`, `CarPlayStrings`), because their item builders are
   synchronous. Do not format the label in a different place.
+- **Genre page**: `ItemDetailsScreen` loads `music/genres/overview` for a `Genre`. The server sends one row for each
+  media type: artists, albums, tracks, playlists, radio, podcasts and audiobooks. Each row gets its own tab
+  (`GENRE_TABS`), in the order of the server. The page shows only the tabs that have items. If no row has items,
+  the page shows the Artists and Albums tabs with the empty or error text. Each row holds 25 items at most, and
+  the page has no "View all".
 - **Episode page**: `ItemDetailsScreen` opens a `PodcastEpisode` (`music/podcasts/podcast_episode`, every server 2.x).
   The header shows the podcast name, which opens the podcast, the played state, and the playing time. The
   "Other episodes" tab (`ItemDetailsTab.OTHER_EPISODES`) lists the podcast episodes without the open one, with
@@ -360,6 +416,14 @@ actual class PlatformFeature {
   from the web shows then. A tap on the end label shows the time left instead of the duration
   (`TimelineEndLabel`, a local setting for all players). A stream without an end has no time left, so
   its label does not change.
+- **Keep screen on**: the badge row of the expanded player has a "Screen on" pill. `PlayersPager` owns
+  the flag, one for all pages, and it is never stored. A tap on the off pill opens
+  `PlayerDialogRequest.KeepScreenOn`, and `KeepScreenOnDialog` warns that the device stays unlocked and
+  that the lock ends with the expanded player. Only Continue sets the flag. A tap on the on pill clears
+  it at once. The collapse clears the flag, and the pager composes `KeepScreenOn` (`utils/`) with
+  `expanded && keepScreenOn`, so the lock cannot outlive the expanded player. The composable holds the
+  window flag on Android and the idle timer on iOS, and releases it when it leaves the composition.
+  `KeepScreenOnTest` checks the window flag through the dialog and the collapse.
 - **Queue origin**: `QueueTrack.origin` is the container that the item was played from, from server
   2.11. It is null on an older server, for a single track and for a live stream. The stream details
   dialog shows it. It opens the container only if `opensItemDetails` is true. Add a type to
@@ -466,6 +530,23 @@ actual class PlatformFeature {
   It also sends `RESYNC` when the command session comes back, because the server does not send
   again the hints that the client lost. The queue DJ menu (`QueueDjViewModel`) and the stations
   screen show their cache and use only these changes. A show on a queue does not lock the queue DJ.
+- **Watch link**: the watches cannot sign in or speak WebRTC, so the phone hands its watch app the
+  address and the token of its own direct session. `WatchConfigPublisher` (`watchlink/`, shared)
+  maps the session to a `WatchLinkState` (`watch-contract` module, the wire format both watches read):
+  `Configured` (host, port, tls, basePath, token, serverId) for a signed-in direct session,
+  `RemoteOnly` for a WebRTC session, and `SignedOut` on a sign-out. It sends only when the session
+  says something new (`distinctUntilChanged`): a reconnect, a background teardown, an error or a
+  failed auto-login that keeps the token (`SavedToken.KEEP_AND_RETRY`) say nothing, so the watch
+  keeps the last state. The platform `WatchLink` keeps the last state too, so a watch that was off
+  gets it when it comes back. On Android, `WearDataLayerLink` puts the state in a Wearable Data Layer
+  item (`WatchLinkContract.DATA_PATH`). The Data Layer delivers it only to an app with the same
+  application id and the same signing key, and encrypts the phone-to-watch link. The token-bearing
+  `Configured` goes out only while a reachable node declares `WatchLinkContract.WEAR_CAPABILITY`
+  (`CapabilityClient`), that is, has the watch app installed; the link keeps the last state and
+  publishes it again from an `OnCapabilityChangedListener` when the watch app appears. The token-free
+  `RemoteOnly` and `SignedOut` always replace the item, so a sign-out clears the token whether or not
+  a watch is reachable. iOS binds no `WatchLink` (a no-op fallback); the watchOS `WatchConnectivityLink`
+  ships with the watchOS companion app.
 
 ## Session Lifecycle
 
@@ -515,7 +596,7 @@ actual class PlatformFeature {
   with MaterialKolor, and `WALLPAPER` reads the Material You scheme (`wallpaperColorScheme`, Android 12 and newer, null on
   iOS). `withPrimaryGroupOf` copies only the primary roles and the surface tint into the default scheme. The secondary,
   tertiary and neutral roles never change, so the favorite heart (`favoriteTint`, tertiary) and the surfaces keep their
-  colors. `ThemeSetting.isDark()` resolves the light or dark choice. The settings picker (`AccentColorSection`) shows one
+  colors. `isSystemInDarkTheme()` resolves the light or dark choice; the app always follows the system theme. The settings picker (`AccentColorSection`) shows one
   swatch for each accent that `accentColorScheme` can give on the platform. CarPlay tints its browse icons with
   `accentPrimary` through `KmpHelper.carPlayAccent`, read on each connect.
 - **Sidebar sections**: the sidebar has three sections: Explore (Discover, Search, Browse), Library and System.
@@ -615,12 +696,6 @@ fun FeatureScreen(viewModel: FeatureViewModel = koinViewModel()) {
 - Display errors via Toast or inline error states
 - Log with context: `Logger.withTag("Component").e { "message" }`
 
-## Localization
-
-- Edit only the English file, `composeResources/values/strings.xml`. Lokalise syncs the `values-*` locale files.
-- Do not edit a `values-*` file. If you remove a key from the English file, Lokalise removes it from the locale files.
-- To change the meaning of a string, add a new key and remove the old key. Translators see a new key, but they do not see a changed text.
-
 ## UI Architecture
 
 - `HomeScreen` and `HomeScreenViewModel` (`ui/compose/home/`) are the main screen and its ViewModel. Use them as
@@ -639,7 +714,7 @@ The built-in player is the `:sendspin-kmp` Gradle module (`io.music_assistant.se
 - `checkConnection()` asks for a connection check. `LocalPlayerAdapter` calls it on each app foreground (`ServiceClient.foregroundEvents`). A long background can leave the player in a 30 s backoff, or on a dead link that the clock probe finds only after about 20 s. After a check, a waiting reconnect starts at once from attempt 0. A connected player sends a probe burst at once. While the bursts after a check stay silent, the next burst starts with no wait, so a dead link ends after 3 probe timeouts (4.5 s). Without a check, the stall tolerance does not change. A check during a connect attempt ends the backoff that follows the attempt.
 - Server-started playback: the audio link lives with the process, so the server can start a stream on the phone while the MA session is torn down in the background. `wantsSession` then calls `onPlaybackActive`, which reconnects a `Backgrounded` session like a car host does, so the events arrive and the app shows the playback. Android starts the media service on the next foreground, because Android 12 forbids a foreground-service start from the background, and the OS may kill the process before that. Local commands need the MA session and a `Connected` player, because the server drops a command for a player it cannot reach: the command queue waits for both. `prepareQueue(queueId)` is the one entry for a play intent that is not a `PlayerAction` (`PlayDispatcher`, a queue-item tap): for an owned queue it lifts the hold and waits for the connection.
 - The server hides the phone by default (`hide_in_ui`), so `MainDataSource` looks the local player up in the full `players/all` list and forwards its server state to the adapter whether or not the server lists it (`forwardLocalPlayer`). `LocalPlayerAdapter.ownsQueue` names the local player by its id, its own queue id, or the queue it is synced to, and every queue event for one of these goes to the adapter. `mergePlayerDataList` builds the local entry from the adapter only, with its sync parent from its own server state. Grouping follows the web frontend: only a listed player is a child candidate or offers children. So a server user who un-hides the phone can group it from the web, and the app then offers the phone in every group dialog and lets it lead a group (`SelectPlayerSheet` shows its group button). A hidden phone takes no part in grouping.
-- Ports the app implements: `AudioSink`, `DecoderFactory`, `SendspinKeyStore`, and `Endpoint.WebRtc.openChannel`. On Android the module has the sink, the decoders, the audio dispatcher (`sendspinAudioDispatcher`), the clock (`ElapsedRealtimeClock`) and the online flow (`connectivityOnline`), in package `io.music_assistant.sendspin.android`. That package uses `api` only. The app keeps `SettingsSendspinKeyStore`, because a different store would lose the existing player identity.
+- Ports the app implements: `AudioSink`, `DecoderFactory`, `SendspinKeyStore`, and `Endpoint.WebRtc.openChannel`. The optional `VolumeControl` (`LocalPlayerConfig.volume`) lets the server set the device volume; the app offers it only with the opt-in setting (see `.claude/volume-control.md`). On Android the module has the sink, the decoders, the audio dispatcher (`sendspinAudioDispatcher`), the clock (`ElapsedRealtimeClock`) and the online flow (`connectivityOnline`), in package `io.music_assistant.sendspin.android`. That package uses `api` only. The app keeps `SettingsSendspinKeyStore`, because a different store would lose the existing player identity.
 - The app depends on `sendspin.api` and the root factory only. Every other declaration in the module is `internal`, so the compiler rejects a new leak. The module compiles in explicit API mode. `sendspin-kmp/api/sendspin-kmp.klib.api` is the committed public API, checked by `checkKotlinAbi`; after an intended API change run `./gradlew :sendspin-kmp:updateKotlinAbi` (macOS). The Noise primitives are a private default of the composition root, not an app port.
 
 **Internal layout**: `wire` (one parse per message), `transport` (one connection, no reconnect), `session` (Noise session on the caller's coroutine), `connection` (the single reconnect policy and the liveness watchdog), `clock` (the spec time filter over probe bursts), `audio` (byte-capped jitter buffer, scheduler, drift corrector), `player` (composition root). The packages `noise`, `identity`, `pairing`, and `management` are unchanged from the previous implementation.
@@ -655,6 +730,7 @@ The built-in player is the `:sendspin-kmp` Gradle module (`io.music_assistant.se
 - Spec 1.0.0-rc1 rules that the module obeys on both wires: the `client/hello` name and each `device_info` string are cut to 64 bytes of UTF-8 (`truncateUtf8`). `advertisedFormats` (`api/AudioFormatSpec.kt`) makes the supported formats, all stereo: the preferred codec at `LocalPlayerConfig.bitDepth` (24-bit, then 16-bit, for FLAC and PCM) at 48 kHz, then FLAC or PCM again at 44.1 kHz, then 16-bit PCM at 48 kHz, because every server must produce 16-bit PCM. Opus is always 16-bit at 48 kHz. 48 kHz stays first, because a server that does not match the source rate sends the first format. From server 2.10.6, the server selects the rate of the first track of a playback session from the formats of the top codec (`follow_session_sample_rate`). So 44.1 kHz audio comes without a resample, with about 8% less data than 48 kHz. The server player config "preferred Sendspin format" sets one fixed format. The client has no rate setting. A rate change gives a `stream/start` with a new format, and the player builds a new sink.
 - Buffer: `LocalPlayerConfig.bufferSeconds` sets the buffer in seconds. `buffer_capacity` and the local byte cap are that many seconds of the heaviest advertised format (`estimatedBytesPerSecond`), so a fallback format gets the same time. The estimate counts FLAC as raw PCM, its worst case, and Opus as 16 kB/s. The settings screen shows the same estimate for the preferred codec. The server reads `buffer_capacity` only from `client/hello`, so a buffer change restarts the connection, and the local cap changes when a connection starts. A local cap below the advertised capacity evicts the future chunks that the server sends, and each evicted chunk is a gap in the audio. The `Stream stats` line counts these evictions.
 - 24-bit audio: the user sets it in the settings, and it applies to FLAC and PCM only (`SendspinPlayerSettings.effectiveBitDepth`). `supportsHiResAudio` gates it: Android 12 (API 31) or newer, and all iOS versions. The default is 16-bit. The client advertises 16-bit and 24-bit only, and `AudioFormatSpec` accepts no other depth. 24-bit audio already exceeds real DACs, and the Android mixer drops more bits. `DriftCorrector` resamples 16-bit and 24-bit packed PCM. On Android, `FlacDecoder` asks MediaCodec for float output on a 24-bit stream and converts it to 24-bit packed (`floatToPcm24`). The stock decoder makes only 16-bit or float, and the framework pads 16-bit output for a 24-bit request.
+- Audiophile mode: the user sets it in the settings (`SendspinPlayerSettings.sampleRates`), and it applies to FLAC and PCM only (`effectiveSampleRates`). It does not depend on the bit depth. `LocalPlayerConfig.sampleRates` is `SampleRateRange.HIGH`, and `advertisedFormats` then adds 88.2, 96, 176.4 and 192 kHz after the 48 kHz and 44.1 kHz formats. The server matches the session rate exactly against these formats, and it falls back to the first format, so 48 kHz stays first. The buffer estimate and `buffer_capacity` use the highest advertised rate, so the buffer grows up to 4 times. A change restarts the connection and, while playing, the stream. On Android, the mode does not set the output rate, and the mixer can resample to the hardware rate. On iOS, `NativeAudioController` sets the preferred hardware rate to the stream rate for a stream above 48 kHz (see `.claude/ios_audio_pipeline.md`), and iOS clamps it to the rates of the route. So the mode helps only on an output that runs at the stream rate, for example a USB DAC. The settings switch shows a warning dialog before it turns the mode on. The output is not bit-perfect, because `DriftCorrector` changes the speed of the PCM.
 - In-place stream start: a `stream/start` while a stream is active continues the same timeline (`StreamAction.Continue`). The player keeps the buffered chunks. `JitterBuffer` tags each chunk with the format that applied when the chunk arrived, and the scheduler decodes each chunk in its own format. If the decoded output keeps the sink format, the scheduler changes the decoder only, and there is no gap. If the sink format changes (sample rate, channels or bit depth), the scheduler waits until the old audio was heard, then it builds a new sink. The gap is the build time of the sink. The track continues, so the player does not send a second `PlaybackStarted`. Music Assistant uses this method in enqueue mode (Sendspin backlog#82).
 - Partial clear: a `stream/clear` with `from_timestamp` removes only the buffered chunks at or after that time (`StreamAction.ClearFrom`). Playback continues, and the player does not flush the sink or report a stop. The de-dup memory stays, so a resent chunk that is already in the sink is dropped. A `stream/clear` or a `stream/end` with a `roles` list that does not contain `player` does not touch the player.
 - Format change: the server builds the audio chain and the quality badge when a stream starts, and a reconnect starts no stream. So after a codec or bit-depth change, a playing local player pauses and plays when the new connection is active (`LocalPlayerAdapter.restartStreamOnFormatChange`). A seek is not used, because a seek fails on radio.

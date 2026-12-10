@@ -29,8 +29,8 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import home.theme.HomeTheme
 import home.theme.HomeThemes
-import io.music_assistant.client.ui.compose.settings.sections.SectionCard
-import io.music_assistant.client.ui.compose.settings.sections.SectionTitle
+import io.music_assistant.client.settings.ui.SettingsSection
+import io.music_assistant.client.settings.ui.SettingsSectionTitle
 import io.music_assistant.client.ui.theme.HomeMode
 import io.music_assistant.client.ui.theme.HomeSource
 import io.music_assistant.client.ui.theme.HomeThemeRepository
@@ -62,8 +62,8 @@ internal fun HomeThemeSection(repository: HomeThemeRepository = koinInject()) {
     var expanded by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(4.dp)
 
-    SectionCard {
-        SectionTitle(stringResource(Res.string.home_theme_title))
+    SettingsSection {
+        SettingsSectionTitle(stringResource(Res.string.home_theme_title))
         ExposedDropdownMenuBox(
             expanded = expanded,
             onExpandedChange = { expanded = it },

@@ -221,7 +221,10 @@ and ones that do not.
 | `deviceName` | Yes | Restarts the connection. |
 | `codecPreference` | Yes | Restarts the connection. |
 | `bitDepth` | Yes | Restarts the connection. |
+| `sampleRates` | Yes | Restarts the connection. |
 | `bufferSeconds` | Yes | Restarts the connection, because the server reads `buffer_capacity` only from the hello. |
+| `source` | Yes | Restarts the connection. See [Source role](#source-role). |
+| `volume` | Yes | Restarts the connection. See [Volume control](#volume-control). |
 | `userDelayMs` | No | Applies to the next scheduled chunk. |
 
 Clients should keep the same `Endpoint` instance while the endpoint did not change.
@@ -235,6 +238,7 @@ Clients should keep the same `Endpoint` instance while the endpoint did not chan
 | `DecoderFactory` | Creates one `AudioDecoder` for a codec. |
 | `SendspinKeyStore` | Byte-blob storage for identity and trust. Reads never throw. |
 | `SendspinTransport` | Frames over one WebRTC data channel. |
+| `VolumeControl` | Optional, in `LocalPlayerConfig.volume`. The output level that the server may set. |
 
 `SendspinDeps` also takes the application's `HttpClient`, an `online` flow, an `approvePairing`
 call, the audio dispatcher, the `DeviceInfo` for `client/hello`, and an optional clock.
@@ -257,6 +261,7 @@ fields of `SendspinDeps`.
 | `audioDispatcher` | `sendspinAudioDispatcher()` |
 | `clock` | `ElapsedRealtimeClock` |
 | `encoders` | `AndroidEncoderFactory()`: MediaCodec for FLAC. Optional, for the source role only. |
+| `LocalPlayerConfig.volume` | `AudioManagerVolumeControl(context)`: the media stream volume. Optional. |
 
 Give the same clock to `AudioTrackSink` and to `SendspinDeps.clock`. The application supplies
 `httpClient`, `approvePairing`, and `deviceInfo`. The module depends on `ktor-client-core` only,
@@ -369,6 +374,34 @@ drops the oldest chunk when it is full; FLAC chunks are longer, so for FLAC the 
 bounds it. The chunk that was in transit when the link stalled still goes out late, because a
 sent frame cannot be called back.
 
+## Volume control
+
+By default the player accepts no player command, so the output level stays with the device and
+the application. Set `LocalPlayerConfig.volume` to a `VolumeControl` to let the server set it with
+the `volume` and `mute` commands. The commands go to the server in `client/hello` on the 9.x wire
+and in `client/state` on spec 1.0, so a change of the field restarts the connection.
+
+| Type | Purpose |
+| --- | --- |
+| `VolumeControl` | The output. `levels()` is a cold flow: the current level at once, then each change. `setVolume` and `setMuted` apply a command and must not block. |
+| `VolumeLevel` | `volume` (0 to 100, perceived loudness) and `muted`, which are independent. |
+
+The player collects `levels()` for the life of each connection. Each level goes to the server in
+`client/state`, at once on the 9.x wire and in the periodic report, and on spec 1.0 in the next
+state report (the first one waits for the clock, as always). So a change made on the device, for
+example with the hardware keys, reaches the server too. A command has no reply: the new level
+comes back through `levels()`. The player clamps a volume to 0 to 100, ignores a command with no
+value, and ignores every player command when `volume` is null.
+
+The spec keeps the mute through a volume change. `AudioManagerVolumeControl` (Android) does so:
+a volume set while the server has muted the media stream applies on the unmute. Android mutes the
+stream on its lowest step, and the public SDK cannot tell that from a real mute, so only a server
+mute reports `muted=true`. The lowest step, and a mute made on the device, report a volume of 0,
+and a later volume applies at once. A volume key that unmutes the stream ends the server mute.
+The media stream has fewer
+steps than 100, so it reports the requested volume while the stream stays on the step of the
+request, and the volume of the step after any other change.
+
 ## Connection lifecycle
 
 ```mermaid
@@ -407,9 +440,12 @@ already buffered keeps playing, and a stream that resumes in the same format is 
   pairing code, the server rejects each attempt with `pairing_required`. After 5 rejections in a
   row, the player goes to `Failed(Unauthorized)`. To try again, set the config to `null` and then
   set it again.
-- **Stereo at two rates.** The player advertises stereo at 48 kHz first. FLAC and PCM also get
-  44.1 kHz, so the server can send 44.1 kHz audio without a resample. The server selects the rate.
-  FLAC and PCM can be 16-bit or 24-bit. Opus is always 16-bit and 48 kHz.
+- **Stereo only.** The player advertises stereo at 48 kHz first. FLAC and PCM also get
+  44.1 kHz, so the server can send 44.1 kHz audio without a resample. With
+  `SampleRateRange.HIGH`, FLAC and PCM also get 88.2, 96, 176.4 and 192 kHz. The server selects
+  the rate. FLAC and PCM can be 16-bit or 24-bit. Opus is always 16-bit and 48 kHz.
+- **Not bit-perfect.** The drift corrector changes the speed of the PCM by a small amount to keep
+  the player in sync, at every rate. The platform mixer can also resample the output.
 - **A source stream does not continue after a reconnect.** A `start` command applies to one
   connection. After a reconnect, the server must send it again.
 - **No server discovery.** The module does not find servers on the network. The application
