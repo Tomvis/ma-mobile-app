@@ -37,8 +37,10 @@ class QueueFactory(
             elapsedTime = elapsedTime,
             elapsedTimeLastUpdated = elapsedTimeLastUpdated,
             currentItem = currentItem?.let(::createTrack),
+            playbackState = state,
             radioSource = radioSource?.let { mediaItemFactory.createList(it) } ?: emptyList(),
             isDynamicPlaylist = isDynamic,
+            sources = sources?.let { mediaItemFactory.createList(it) }.orEmpty(),
             playbackSpeed = playbackSpeed,
             playActionInProgress = extraAttributes?.playActionInProgress == true,
             overlay = overlayEnabled?.let {
@@ -71,6 +73,7 @@ class QueueFactory(
                     streamItemId = streamDetails?.itemId,
                     audioProcessingChain = streamDetails?.audioProcessingChain,
                     origin = origin?.container?.let(mediaItemFactory::create),
+                    addedByAutoplay = addedByAutoplay,
                 )
             } else {
                 Logger.w(
@@ -109,6 +112,7 @@ class QueueFactory(
                     isPlayable = false,
                     format = null,
                     provider = null,
+                    addedByAutoplay = addedByAutoplay,
                 )
             }
         }

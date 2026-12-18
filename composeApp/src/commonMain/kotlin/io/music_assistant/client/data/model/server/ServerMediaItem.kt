@@ -79,6 +79,10 @@ data class ServerMediaItem(
     @SerialName("items") val items: List<ServerMediaItem>? = null,
     // BrowseFolder only: the server browse path to descend into (distinct from `uri`).
     @SerialName("path") val path: String? = null,
+    // RecommendationFolder only: an optional line of context under the row title.
+    @SerialName("subtitle") val subtitle: String? = null,
+    // RecommendationFolder only: false for a row that Discover hides until the user shows it.
+    @SerialName("enabled_by_default") val enabledByDefault: Boolean? = null,
     // AudioSource only
     @SerialName("can_play_pause") val canPlayPause: Boolean? = null,
 ) {
@@ -92,6 +96,12 @@ data class ServerMediaItem(
         const val EXTERNAL_PROVIDER = "external"
     }
 }
+
+@Serializable
+data class ServerCollectionMembership(
+    @SerialName("title") val title: String = "",
+    @SerialName("sequence") val sequence: JsonPrimitive? = null,
+)
 
 @Serializable
 data class ServerMetadata(
@@ -118,6 +128,12 @@ data class ServerMetadata(
     @SerialName("dynamic_range") val dynamicRange: Double? = null,
     @SerialName("critical_reception") val criticalReception: ServerCriticalReception? = null,
     @SerialName("last_refresh") val lastRefresh: Long? = null,
+    @SerialName("collections") val collections: List<ServerCollectionMembership>? = null,
+    // Collection only: aggregated played state of the items in the collection.
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    @SerialName("fully_played") val fullyPlayed: Boolean? = null,
+    @Serializable(with = FlexibleBooleanSerializer::class)
+    @SerialName("in_progress") val inProgress: Boolean? = null,
 )
 
 /**

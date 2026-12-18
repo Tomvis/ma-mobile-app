@@ -126,6 +126,8 @@ class MediaItemFactory(
                 items = items?.let { createList(it) },
                 path = path,
                 isPlayable = isPlayable == true,
+                subtitle = subtitle?.takeIf { it.isNotBlank() },
+                enabledByDefault = enabledByDefault != false,
             )
 
             MediaType.COLLECTION -> {
@@ -139,6 +141,8 @@ class MediaItemFactory(
                     images = resolveImageInfo(image, metadata)
                         .ifEmpty { children.firstOrNull { it.images.isNotEmpty() }?.images.orEmpty() },
                     items = children,
+                    fullyPlayed = metadata?.fullyPlayed,
+                    inProgress = metadata?.inProgress,
                 )
             }
 

@@ -42,6 +42,21 @@ class UserPreferencesTest {
     }
 
     @Test
+    fun `the player filter comes from the user and goes with clear`() = runTest {
+        val client = FakePreferencesClient().apply { playerFilter = listOf("kitchen", "bedroom") }
+        val preferences = UserPreferences(client).apply { refresh() }
+
+        assertEquals(setOf("kitchen", "bedroom"), preferences.playerFilter.value)
+
+        client.failFetch = true
+        preferences.refresh()
+        assertEquals(setOf("kitchen", "bedroom"), preferences.playerFilter.value)
+
+        preferences.clear()
+        assertEquals(emptySet(), preferences.playerFilter.value)
+    }
+
+    @Test
     fun `nothing is written when the preferences cannot be read`() = runTest {
         val client = FakePreferencesClient(buildJsonObject { put("theme", "dark") }).apply { failFetch = true }
         val preferences = UserPreferences(client)
@@ -128,6 +143,68 @@ class UserPreferencesTest {
             client.updates.single(),
         )
         assertEquals(ClickAction.BROWSE, preferences.clickActions.value[ClickActionPreference.PODCAST_EPISODE])
+    }
+
+    @Test
+    fun `grouped players are off without the key and on for a stored true`() = runTest {
+        val client = FakePreferencesClient()
+        val preferences = UserPreferences(client).apply { refresh() }
+        assertFalse(preferences.showGroupedPlayers.value)
+
+        client.serverPreferences = buildJsonObject { put("playerSelect.showGroupedPlayers", true) }
+        preferences.refresh()
+
+        assertTrue(preferences.showGroupedPlayers.value)
+    }
+
+    @Test
+    fun `the grouped players option is saved under its key and keeps the other keys`() = runTest {
+        val client = FakePreferencesClient(buildJsonObject { put("click_action_album", "play") })
+        val preferences = UserPreferences(client)
+
+        assertTrue(preferences.setShowGroupedPlayers(true))
+
+        assertEquals(
+            buildJsonObject {
+                put("click_action_album", "play")
+                put("playerSelect.showGroupedPlayers", true)
+            },
+            client.updates.single(),
+        )
+        assertTrue(preferences.showGroupedPlayers.value)
+    }
+
+    @Test
+    fun `an artist row source is saved and removed under its row and keeps the other rows`() = runTest {
+        val client = FakePreferencesClient(
+            buildJsonObject { put("artist.rowSources", buildJsonObject { put("top_tracks", "all") }) },
+        )
+        val preferences = UserPreferences(client)
+
+        assertTrue(preferences.setArtistRowSource("albums", "library"))
+        assertEquals(mapOf("top_tracks" to "all", "albums" to "library"), preferences.artistRowSources.value)
+
+        assertTrue(preferences.setArtistRowSource("top_tracks", null))
+        assertEquals(mapOf("albums" to "library"), preferences.artistRowSources.value)
+        assertEquals(2, client.updates.size)
+    }
+
+    @Test
+    fun `an artist row source that is not a string is ignored`() = runTest {
+        val client = FakePreferencesClient(
+            buildJsonObject {
+                put(
+                    "artist.rowSources",
+                    buildJsonObject {
+                        put("albums", 1)
+                        put("singles_eps", "spotify--a")
+                    },
+                )
+            },
+        )
+        val preferences = UserPreferences(client).apply { refresh() }
+
+        assertEquals(mapOf("singles_eps" to "spotify--a"), preferences.artistRowSources.value)
     }
 
     @Test

@@ -8,6 +8,7 @@ import io.music_assistant.client.api.ServiceClient
 import io.music_assistant.client.auth.AuthCoordinator
 import io.music_assistant.client.auth.AuthenticationManager
 import io.music_assistant.client.connection.ConnectionManager
+import io.music_assistant.client.connection.ServerSwitcher
 import io.music_assistant.client.data.CarDspApplier
 import io.music_assistant.client.data.ItemDetailsMainDataSource
 import io.music_assistant.client.data.LocalPlayerAdapter
@@ -26,6 +27,7 @@ import io.music_assistant.client.data.factory.QueueFactory
 import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.repository.AiRadioRepository
+import io.music_assistant.client.data.repository.BookmarkRepository
 import io.music_assistant.client.data.repository.ItemRefresher
 import io.music_assistant.client.data.repository.LibrarySortRepository
 import io.music_assistant.client.data.repository.LyricsRepository
@@ -111,9 +113,9 @@ import org.koin.core.scope.Scope
 import org.koin.dsl.module
 
 /**
- * Qualifier for the secrets store. Its backing file is excluded from the
- * Android backup, so put a value here only when it authenticates to the
- * user's server or identifies it.
+ * Qualifier for the secrets store: the iOS Keychain, or an Android file whose values a
+ * Keystore key seals and that the backup rules exclude. Put a value here only when it
+ * authenticates to the user's server or identifies it, and add its key to `SecretsMove.kt`.
  */
 const val SECRETS = "secrets"
 
@@ -179,6 +181,7 @@ fun sharedModule(
         }
         // Expose the AuthCoordinator surface for viewmodels; same singleton instance.
         single<AuthCoordinator> { get<AuthenticationManager>() }
+        single { ServerSwitcher(get(), get(), get(), CoroutineScope(SupervisorJob() + mainDispatcher)) }
         single { MediaSessionBridge() }
         // Sendspin encrypted-protocol identity/trust persistence — the same
         // app settings storage as everything else.
@@ -288,6 +291,13 @@ fun sharedModule(
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
             )
         }
+        single {                            // Bookmarks of audiobooks and episodes; item page and player
+            BookmarkRepository(
+                apiClient = get(),
+                providerRepository = get(),
+                grantedScopes = get<MainDataSource>().grantedScopes,
+            )
+        }
         single {                            // Waveforms load once for the pager pages
             WaveformRepository(
                 apiClient = get(),
@@ -315,7 +325,7 @@ fun sharedModule(
         factory { BackgroundRestrictionViewModel(get(), get(), get()) }
         factory { SchemaVersionWarningViewModel(get()) }
         factory { ActionsViewModel(get(), get(), get(), get(), get()) }
-        factory { SettingsViewModel(get(), get(), get(), get()) }
+        factory { SettingsViewModel(get(), get(), get(), get(), get()) }
         factory { LogsViewModel(get(), get()) }
         factory {
             val mainDataSource = get<MainDataSource>()
@@ -351,6 +361,7 @@ fun sharedModule(
                 get(),
                 get(),
                 get(),
+                get(),
                 params[0],
                 params[1],
                 params[2],
@@ -358,7 +369,7 @@ fun sharedModule(
         }
         factory { params ->
             val serviceClient = get<ServiceClient>()
-            ArtistDetailsViewModel(params[0], get(), get()) {
+            ArtistDetailsViewModel(params[0], get(), get(), get()) {
                 (serviceClient.sessionState.value as? HasConnectionData)?.serverInfo?.schemaVersion
             }
         }
@@ -366,7 +377,7 @@ fun sharedModule(
         factory { params -> ItemListViewModel(params[0], get(), get()) }
         factory { DspSettingsViewModel(get()) }
         factory { QueueDjViewModel(get(), get<MainDataSource>().aiRadioQueueDjAvailable) }
-        factory { HomeScreenViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        factory { HomeScreenViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         factory { SearchViewModel(get(), get(), get(), get(), get()) }
         factory { ProviderViewModel(get(), get()) }
     }

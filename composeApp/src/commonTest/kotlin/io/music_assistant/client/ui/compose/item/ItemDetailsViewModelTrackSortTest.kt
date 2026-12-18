@@ -19,19 +19,23 @@ import io.music_assistant.client.data.model.client.SubItemContext
 import io.music_assistant.client.data.model.client.items.Track
 import io.music_assistant.client.data.model.client.testPlaylist
 import io.music_assistant.client.data.model.client.testTrack
+import io.music_assistant.client.data.model.server.GrantedScopes
 import io.music_assistant.client.data.model.server.SERVER_2_11_SCHEMA
 import io.music_assistant.client.data.play.PlayDispatcher
 import io.music_assistant.client.data.play.PlayMode
+import io.music_assistant.client.data.repository.BookmarkRepository
 import io.music_assistant.client.data.repository.ItemRefresher
 import io.music_assistant.client.data.repository.LibrarySortRepository
 import io.music_assistant.client.data.repository.LyricsRepository
 import io.music_assistant.client.data.repository.PlaylistTransfer
 import io.music_assistant.client.data.repository.ProviderRepository
 import io.music_assistant.client.settings.SettingsRepository
+import io.music_assistant.client.ui.compose.TestViewModels
 import io.music_assistant.client.ui.compose.common.DataState
 import io.music_assistant.client.utils.RecordingFileSharer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
@@ -53,6 +57,8 @@ import kotlin.test.assertTrue
  */
 @OptIn(ExperimentalCoroutinesApi::class)
 class ItemDetailsViewModelTrackSortTest {
+    private val viewModels = TestViewModels()
+
     private companion object {
         const val SERVER_2_10_SCHEMA = 65
 
@@ -79,6 +85,7 @@ class ItemDetailsViewModelTrackSortTest {
 
     @AfterTest
     fun tearDown() {
+        viewModels.clear()
         Dispatchers.resetMain()
     }
 
@@ -108,10 +115,16 @@ class ItemDetailsViewModelTrackSortTest {
             lyricsRepository = LyricsRepository(repository, client, backgroundScope),
             playlistTransfer = PlaylistTransfer(client, RecordingFileSharer()),
             librarySortRepository = LibrarySortRepository(client),
+            bookmarkRepository = BookmarkRepository(
+                client,
+                ProviderRepository(client, backgroundScope),
+                MutableStateFlow(GrantedScopes.NONE),
+            ),
             itemId = playlist.itemId,
             mediaType = MediaType.PLAYLIST,
             providerId = playlist.provider,
         )
+        viewModels.add(viewModel)
         settle()
         return Setup(viewModel, client, repository, settings)
     }

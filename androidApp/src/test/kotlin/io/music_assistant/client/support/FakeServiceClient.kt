@@ -12,6 +12,7 @@ import io.music_assistant.client.data.model.server.AudioFormat
 import io.music_assistant.client.data.model.server.AudioOutputDetails
 import io.music_assistant.client.data.model.server.AudioProcessingChain
 import io.music_assistant.client.data.model.server.AuthProvider
+import io.music_assistant.client.data.model.server.ConfigActionResult
 import io.music_assistant.client.data.model.server.EventType
 import io.music_assistant.client.data.model.server.OauthUrl
 import io.music_assistant.client.data.model.server.MIN_SERVER_SCHEMA_VERSION
@@ -25,6 +26,7 @@ import io.music_assistant.client.data.model.server.ServerPartyConfig
 import io.music_assistant.client.data.model.server.ServerPlayer
 import io.music_assistant.client.data.model.server.ServerPlayerMedia
 import io.music_assistant.client.data.model.server.ServerProviderInstance
+import io.music_assistant.client.data.model.server.ServerProviderManifest
 import io.music_assistant.client.data.model.server.ServerQueue
 import io.music_assistant.client.data.model.server.ServerQueueItem
 import io.music_assistant.client.data.model.server.ServerShareItem
@@ -85,6 +87,12 @@ class FakeServiceClient : ServiceClient {
 
     /** provider_id and return_url of each `auth/authorization_url` request. */
     val authorizationUrlRequests = mutableListOf<Pair<String, String?>>()
+    private val providerManifests = mutableListOf<ServerProviderManifest>()
+
+    /** The provider menu actions the app asked the server to run. */
+    val providerMenuActionRequests = mutableListOf<Request>()
+    var providerMenuActionResult: ConfigActionResult? = ConfigActionResult(message = "Action completed")
+    var failProviderMenuAction = false
 
     /** The Party plugin: the join link that guest access hands out, and the settings that a save changes. */
     var partyUrl: String? = null
@@ -101,6 +109,7 @@ class FakeServiceClient : ServiceClient {
     val password = "password"
     var accessToken = "token"
     var serverId = "serverId"
+    var serverName: String? = null
 
     // The oldest supported server (2.10.0). A lower value shows the "server too old" dialog.
     var schemaVersion = MIN_SERVER_SCHEMA_VERSION
@@ -145,6 +154,17 @@ class FakeServiceClient : ServiceClient {
                         result = providers,
                     ),
                 )
+            }
+
+            APICommands.PROVIDERS_MANIFESTS -> Result.success(answer(request, providerManifests))
+
+            APICommands.PROVIDERS_INVOKE_MENU_ACTION -> {
+                providerMenuActionRequests.add(request)
+                if (failProviderMenuAction) {
+                    Result.failure(IllegalStateException("refused menu action"))
+                } else {
+                    Result.success(answer(request, providerMenuActionResult))
+                }
             }
 
             APICommands.AUTH_ME -> {
@@ -907,15 +927,7 @@ class FakeServiceClient : ServiceClient {
     override fun connect(connection: ConnectionInfo) {
         connectionError.let {
             if (it == null) {
-                val connectionData = ConnectionData(
-                    serverInfo = ServerInfo(
-                        serverId = serverId,
-                        serverVersion = "fake",
-                        schemaVersion = schemaVersion,
-                        baseUrl = "http://homeassistant.example",
-                    ),
-                )
-                _sessionState.value = SessionState.Connected.Direct(connection, connectionData)
+                _sessionState.value = SessionState.Connected.Direct(connection, ConnectionData(serverInfo()))
             } else {
                 _sessionState.value = SessionState.Disconnected.Error(it)
             }
@@ -1012,6 +1024,10 @@ class FakeServiceClient : ServiceClient {
 
     fun addProvider(provider: ServerProviderInstance) {
         providers.add(provider)
+    }
+
+    fun addProviderManifest(manifest: ServerProviderManifest) {
+        providerManifests.add(manifest)
     }
 
     fun getState(playerId: String): PlayerState? {
@@ -1116,6 +1132,15 @@ class FakeServiceClient : ServiceClient {
         requestErrors.set(requestError)
     }
 
+    /** What the server answers in `server/hello`, so a reconnect names the server of now. */
+    private fun serverInfo() = ServerInfo(
+        serverId = serverId,
+        serverVersion = "fake",
+        schemaVersion = schemaVersion,
+        baseUrl = "http://homeassistant.example",
+        name = serverName,
+    )
+
     fun setReconnecting(reconnecting: Boolean) {
         if (reconnecting) {
             _sessionState.update {
@@ -1138,6 +1163,7 @@ class FakeServiceClient : ServiceClient {
                         SessionState.Connected.Direct(
                             connectionInfo = it.connectionInfo,
                             connectionData = it.connectionData.copy(
+                                serverInfo = serverInfo(),
                                 needsServerReauth = true,
                                 authProcessState = AuthProcessState.NotStarted,
                             ),

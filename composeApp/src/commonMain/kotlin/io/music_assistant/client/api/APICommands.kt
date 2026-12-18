@@ -28,6 +28,7 @@ object APICommands {
     const val PLAYER_QUEUES_ALL = "player_queues/all"
     const val PLAYER_QUEUES_ITEMS = "player_queues/items"
     const val PLAYER_QUEUES_MOVE_ITEM = "player_queues/move_item"
+    const val PLAYER_QUEUES_MOVE_ITEM_END = "player_queues/move_item_end"
     const val PLAYER_QUEUES_DELETE_ITEM = "player_queues/delete_item"
     const val PLAYER_QUEUES_CLEAR = "player_queues/clear"
     const val PLAYER_QUEUES_PLAY_INDEX = "player_queues/play_index"
@@ -64,6 +65,11 @@ object APICommands {
     // Audiobook commands
     const val MUSIC_AUDIOBOOKS_LIBRARY_ITEMS = "music/audiobooks/library_items"
     const val MUSIC_AUDIOBOOKS_GET_COLLECTION = "music/audiobooks/get_collection"
+
+    // Bookmark commands (audiobooks and podcast episodes)
+    const val MUSIC_BOOKMARKS = "music/bookmarks"
+    const val MUSIC_SET_BOOKMARK = "music/set_bookmark"
+    const val MUSIC_REMOVE_BOOKMARK = "music/remove_bookmark"
 
     // Genre commands
     const val MUSIC_GENRES_LIBRARY_ITEMS = "music/genres/library_items"
@@ -127,6 +133,8 @@ object APICommands {
     // MUSIC_RECOMMENDATIONS response returns rows without embedded items
     const val MUSIC_RECOMMENDATIONS_ITEMS = "music/recommendations/items"
     const val PROVIDERS = "providers"
+    const val PROVIDERS_MANIFESTS = "providers/manifests"
+    const val PROVIDERS_INVOKE_MENU_ACTION = "providers/invoke_menu_action"
     const val PROVIDERS_ICON = "providers/icon"
     const val CONFIG_PROVIDERS_SHARE_CANDIDATES = "config/providers/share_candidates"
     const val CONFIG_PROVIDERS_GET = "config/providers/get"

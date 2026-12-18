@@ -42,6 +42,7 @@ import io.music_assistant.client.ui.compose.common.LocalTapSettings
 import io.music_assistant.client.ui.compose.common.MenuItem
 import io.music_assistant.client.ui.compose.common.RemoveFromLibraryConfirmationDialog
 import io.music_assistant.client.ui.compose.common.providers.ProviderIconFetcher
+import io.music_assistant.client.ui.utils.menuHeightBound
 import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.action_remove
 import musicassistantclient.composeapp.generated.resources.action_select_multiple
@@ -319,12 +320,13 @@ private fun <T> PlayableItemWithMenu(
     ) {
         itemComposable(
             Modifier.align(Alignment.Center)
-                .then(if (playable) Modifier else Modifier.alpha(DISABLED_ITEM_ALPHA)),
+                // An external item mutes its artwork only (MediaArtwork), so its labels stay readable.
+                .then(if (playable || item.isExternalItem) Modifier else Modifier.alpha(DISABLED_ITEM_ALPHA)),
             selectionMark?.let { mark -> { _: T -> mark.onToggle() } } ?: { onTap() },
             selectionMark?.let { { _: T -> } } ?: { openMenu() },
         )
         DropdownMenu(
-            modifier = Modifier.semantics {
+            modifier = Modifier.menuHeightBound().semantics {
                 role = Role.DropdownList
             },
             expanded = expandedItemId == item.itemId,
@@ -367,6 +369,7 @@ private fun <T> PlayableItemWithMenu(
                 }
             }
             navOptions.forEach { it.MenuItem(onClose = { expandedItemId = null }) }
+            ProviderMenuItems(item) { expandedItemId = null }
         }
 
         if (showPlaylistDialog && playlistActions != null) {

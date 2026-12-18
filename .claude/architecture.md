@@ -94,8 +94,12 @@ actual class PlatformFeature {
 - **Collections**: an audiobook series is `MediaType.COLLECTION` (`MediaCollection`, books in `items`). The
   server returns series rows only when `library_items` gets `collapse_collections`. The Audiobooks top bar sets
   it with the `SeriesGrouping` toggle, which is a display setting and not a filter. `music/audiobooks/get_collection`
-  loads one series. Home rows from Audiobookshelf can also contain series. Play the series `uri` and the
-  server starts the first book that is not fully played. Android Auto and CarPlay show the flat book list.
+  loads one series. Audiobook details use `Request.Audiobook.getCollectionByTitle` to build the server's
+  `audiobook___<title>` ID and fetch each distinct series directly. Changes to a member book refresh its series.
+  Home rows from Audiobookshelf can also contain series. Play the series `uri` and the
+  server starts the first book that is not fully played. Series read `metadata.fully_played` and
+  `metadata.in_progress` and show the played or in-progress badge in lists and grids. Android Auto
+  and CarPlay show the flat book list.
 - **Input sources**: a live input from a server plugin is `MediaType.AUDIO_SOURCE` (`AudioSource`). The server
   puts the sources that a client can start at the `music/browse` root, from server 2.9.0. Play the source `uri`
   with `play_media`. A source never ends, so the long-press menu has "Play now" only. A source has no favorite
@@ -138,11 +142,13 @@ actual class PlatformFeature {
 - **Play modes**: a menu entry or a tap gives a `PlayMode` (`data/play/`), and the screen makes the `PlayRequest`
   from it. `ItemAction.toPlayMode` is the only map from a menu entry to a mode. The queue options are `play`,
   `replace`, `next`, `add` and `replace_next` (insert after the current item and drop the rest; every server 2.x
-  has it). `shuffle=true` ("Play shuffled") and `start_from_beginning` ("Play from beginning") are optional flags
-  of `play_media`. An older server ignores an unknown argument, so `PlayMediaSupport` (`data/model/server/`)
-  gates each flag on its first schema, 52 and 40, and `LocalPlayMediaSupport` carries it to the menus. Offer
-  "Play shuffled" for the containers in `canPlayShuffled` only. Offer "Play from beginning" for a podcast episode
-  with progress only, because the server resets the resume point of an episode and not of an audiobook.
+  has it). `shuffle=true` ("Play shuffled"), `start_from_beginning` ("Play from beginning") and `start_position`
+  (start a podcast episode at a chapter) are optional flags of `play_media`. An older server ignores an unknown
+  argument, so `PlayMediaSupport` (`data/model/server/`) gates each flag on its first schema, 52, 40 and 102, and
+  `LocalPlayMediaSupport` carries it to the menus. Offer "Play shuffled" for the containers in `canPlayShuffled`
+  only. Offer "Play from beginning" for a podcast episode with progress only, because the server resets the
+  resume point of an episode and not of an audiobook. Show the chapters tab of a podcast episode only while
+  `startPosition` is supported; audiobook chapter taps use `start_item`, which every server 2.x has.
   "Play from here to latest" is `PlayFromHere` in `ClickContext.PODCAST`, the episodes tab of a podcast. The car
   bulk action `PLAY_SHUFFLED` has no schema gate, so a server before the flag plays the container in order.
 - **Tap & play**: `TapSettings` (`data/`) decides what a tap on a list item does, like in the web app. Whether a
@@ -188,6 +194,16 @@ actual class PlatformFeature {
   Each entry is an `ItemAction.SetFavorite` and holds the state that it sets. The phone, Android Auto and Siri
   send each favorite write through `MainDataSource.setFavorite`. Compose reads `LocalDislikeSupported`,
   which `App` provides.
+- **Provider menu actions**: server 2.11 providers declare `menu_actions` in their manifest and the
+  server runs one with `providers/invoke_menu_action`. `ProviderRepository.manifests` loads
+  `providers/manifests` once per session and reloads it on `providers_updated` and
+  `community_catalog_updated`. `ProviderMenu.kt` filters each action by the item's media type, the
+  user's scope and the selected player; `ProviderMenuUi.kt` shows one submenu per available provider
+  instance in the long-press menu of a single item and runs the chosen action. A success shows the
+  provider's message (or the generic completed toast) and opens an http(s) `open_url` once. A server
+  refusal reaches the user through `ErrorMessageBus`; a transport failure shows the generic error
+  toast. Multi-item selection and unavailable non-external items stay without provider actions,
+  like the web frontend.
 - **Scopes**: `MainDataSource.grantedScopes` (`GrantedScopes`) holds the scopes of the signed-in user. The
   app reads `auth/scopes` once for each new session and finds the role of the user in the table. Gate a
   write action on a scope. Do not gate it on the role name, because server 2.11 has custom roles.
@@ -246,13 +262,19 @@ actual class PlatformFeature {
   "More" opens a sheet. A link works in the clamped text and in the sheet, because a short text
   has no sheet. The platform `UriHandler` opens a link in the system browser. The facts line shows the album type, the track
   count and the total time (`PlayableSummary`, a client sum of the loaded tracks, none for a dynamic
-  playlist), the publisher of an audiobook, and the music services of a library item. The playing time
-  and the time left of an audiobook have their own line, after the music services. The time left
+  playlist) and the publisher of an audiobook. A separate source line lists available accounts
+  that hold the item in their library. If none are confirmed, it shows accounts with unknown
+  membership, or all available accounts if every account removed the item. Tap the first name
+  and count to expand or collapse the list. An audiobook's playing time and time left appear
+  below the sources. The time left
   (`listeningProgress`) comes from its stored
   `resume_position_ms`, or the line says "Finished". The server sends no event when the resume position
   changes, so the value does not change while the page is open. The genre chips
   come from `music/genres/genres_for_media_item`, which maps genres to library items only, so an
-  item of a music service gets none. A chip opens the genre page. A playlist shows its `owner` name.
+  item of a music service gets none. A chip opens the genre page. Chapter lists of audiobooks and
+  podcast episodes (`ItemDetailsTab.CHAPTERS`) mark the chapter playing on the selected player, or
+  the stored resume chapter when nothing plays, and the queue dims chapters before the playing one.
+  A playlist shows its `owner` name.
   From server 2.11 (`supportsPlaylistAccess`) a Music Assistant playlist shows its access record
   instead (`PlaylistAccess`, `ownerLine`): "Personal" or the owner, who sees it, and "Collaborative".
   The name of another owner comes from `config/providers/share_candidates`, which needs
@@ -293,7 +315,7 @@ actual class PlatformFeature {
   (`PlayedFilter`, one setting for all podcasts). The app sends `fully_played=false` and filters the
   answer as well, because a 2.10 server ignores the argument.
 - **Artist rows**: `ArtistDetailsViewModel` gives a singer the rows Top tracks, Albums, Singles & EPs,
-  Appears on and Discography, like the web frontend. Albums and Singles & EPs list the same sources: the
+  Appears on and two Discography rows, like the web frontend. Albums and Singles & EPs list the same sources: the
   library first, then each provider instance. `FetchArtistItemsUseCase` fetches each source once, and
   `ArtistReleases` splits the answer on the client by `album_type`, so the split works on server 2.10.
   An `ItemList` keeps its `releases`, and `ItemList.select` applies them to "View all" too. When no
@@ -302,10 +324,48 @@ actual class PlatformFeature {
   newest first by album year, so a reload keeps it) — a local files library has no top-tracks listing. A provider artist gets no fallback: on server 2.10
   a provider without an artist-tracks endpoint would fetch every release's tracks. Appears on
   (`music/artists/artist_appears_on`) and Discography (`music/artists/discography`) need server 2.11
-  (`supportsArtistAppearsOnAndDiscography`) and a library artist. The discography shows all release
-  types. A release that no music provider has is an external `Album` (see External items). It is
-  not playable, so the row dims it and its menu offers "Add to library" only. A tap opens the item
-  page. An author or a narrator keeps the rows In library and All audiobooks.
+  (`supportsArtistAppearsOnAndDiscography`) and a library artist. Each discography row shows the
+  release types of the `artist.discographyTypes` user preference: albums and live releases by
+  default. The request sends them as `album_types`, and `ItemList.select` also filters on the
+  client, because an older server ignores the argument. A release that no music provider has is an
+  external `Album` (see External items). It is not playable. The row shows its artwork gray at 55% opacity (`MediaArtwork` `muted`), and the labels stay readable, like the web. Its menu offers
+  "Add to library" only. A tap opens the item page. An author or a narrator keeps the rows In
+  library and All audiobooks.
+
+  The `artist.rows` user preference (a `RowsConfig`, shared with the web) hides and orders the rows.
+  `ArtistRow` (`ui/compose/item/artist/ArtistRows.kt`) holds the web row ids in the web default
+  order. `ArtistRow.available` gives the rows that an artist can have, and `visibleArtistRows`
+  applies the layout. The second discography row is hidden while the first is hidden, until the
+  user shows or hides it. The web rows that the app does not render (`bio`, `similar_artists`,
+  `provider_mappings`, `artwork`) keep their saved state. Similar artists stay in a sheet of the
+  ⋮ menu for every artist, because a similar-artist lookup can take long. Only the visible rows load, and a row
+  loads when it shows the first time. A change from the web shows on the next app foreground.
+
+  A library artist keeps the source of Top tracks, Albums and Singles & EPs in the
+  `artist.rowSources` user preference, like the web: `all` (the merged top tracks), `library`, or
+  a provider instance id (`ItemList.rowSource`). The picker lists the sources that have items, and
+  a pick saves it. For a library artist with a provider, Albums and Singles & EPs also offer
+  "Automatic" (`RowSourceChoice.Automatic`),
+  which removes the saved source, so the row shows the first source with items: the library
+  first. A saved source applies when the row loads (`savedSourceOption`). An account that is gone
+  falls back to another account of the same streaming service, else to the default. A provider
+  artist saves nothing.
+
+  The pencil button left of the ⋮ menu starts the edit mode of the rows, like on Discover. The
+  button is not in the menu, because the layout applies to every artist page. `EditableRow`
+  (`ui/compose/common/`) is the edit overlay of both pages: a switch and a drag handle on each
+  row. In edit mode the page shows every row of `ArtistRow.available`. A row that did not load,
+  or that has no items, shows its title only, so edit mode loads nothing. The ViewModel edits a
+  local `RowsConfig` (`editedRows`), so the second discography row follows the first one like on
+  the web. Done sends one write (`withArtistRowsEdit`), which applies the edit to the server value.
+  The close button and Back drop the edit. "Reset to default" clears `artist.rows`,
+  `artist.rowSources` and `artist.discographyTypes` in one write, like the web. The artist page
+  can hide every row, like the web. Discover keeps one row visible. Edit mode hides the floating
+  player bar (`ItemDetailsScreen` `onEditingRowsChanged`), because the bar covers the switches.
+
+  A discography row has a release type chip (`DiscographyTypePicker`), like the web. A tick saves
+  `artist.discographyTypes` at once, and the last ticked type stays. The row stays on screen with
+  no releases, so the user can change the types.
 - **External items**: from server 2.11, the server lists an item that it knows only by an external
   id, such as a MusicBrainz id. The item has provider `external`, the `item_id`
   `<id type>:<id>` and no provider mappings (`AppMediaItem.isExternalItem`). A discography album
@@ -330,8 +390,55 @@ actual class PlatformFeature {
   sends no change event. So write one key with `UserPreferences.update`. It gets the latest object from
   `auth/me`, changes the key, and sends the whole object. One mutex orders the reads and the writes. If
   the read fails, nothing is written. A change from another client between the read and the write is
-  lost. Recent searches (`search.recent`, 5 terms), search sources (`search.sources`) and the click actions
-  (`click_action_<type>`) use this path.
+  lost. Recent searches (`search.recent`, 5 terms), search sources (`search.sources`), the click actions
+  (`click_action_<type>`), the Discover layout (`discover.rows`) and the grouped players option
+  (`playerSelect.showGroupedPlayers`) use this path.
+- **Discover rows**: the server stores the Discover layout of each user in the `discover.rows` preference,
+  and the web frontend uses the same value. `RowsConfig` (`data/model/client/`) is a copy of the rules
+  in the frontend file `helpers/rowsConfig.ts`. `UserPreferences.rowsConfig` reads a layout by its key, and
+  `editRowsConfig` writes it. The value has three lists: `hidden`, `shown` and `order`.
+  A row id is the folder uri (`RecommendationFolder.discoverRowId`). The Shortcuts row has the id
+  `shortcuts`, and the web rows have ids such as `players`. Keep every id that the app does not know.
+  A row is visible if it is not in `hidden`. A row with `enabled_by_default` false is hidden if it is
+  not in `shown`. A new row goes after the row that comes before it in the default order. The default
+  order puts Shortcuts first, so Shortcuts is on top until the user moves it.
+
+  `arrangeRows` (`RowsConfig.kt`) puts the visible rows first, because the
+  edit mode moves only the visible block. "Done" sends one write (`withRowsEdit`). The write
+  changes `hidden` and `shown` only for the rows that the user turned on or off. It moves only the
+  visible rows, so a web row, a hidden row and a row of an offline provider keep their slots. The
+  write applies the edit to the value that it reads from the server, so a change from the web stays.
+  The server sends no change event, so a change from the web shows on the next app foreground.
+  Older app versions kept the layout in a local setting (`home_rows_config`, keyed by folder
+  `itemId`). If the server has no `discover.rows`, `HomeScreenViewModel` moves the local layout
+  to the server once (`migratedDiscoverRows`). After the server holds a layout, the local setting
+  is deleted. The app does not read the older web keys (`discoverRowSettings`).
+- **Player list**: `MainDataSource.playersData` holds every listed player. `List<PlayerData>.pageable`
+  (`model/client/PlayerData.kt`) gives the players that have a page in the pager: the players that the app can
+  act on (`Player.isSelectable`). A player that plays along with a leader in that list (`Player.leaderId`) is left
+  out, so a group shows as its leader. The local player always stays, and so does a member whose leader has no
+  page. `List<PlayerData>.listable` gives the rows of the Players sheet (`PlayersState.Data.playerListData`):
+  the same players, and also the players that the app cannot act on. The sheet shows those disabled, and its
+  "Hide unavailable" option (a local setting) hides them. The user preference `playerSelect.showGroupedPlayers`
+  (`UserPreferences.showGroupedPlayers`, off by default, shared with the web frontend) lists the grouped players
+  again, and the ⋮ menu of the Players sheet sets it. The `player_filter` of the user (`UserPreferences.playerFilter`,
+  read from `auth/me`) also applies (`PlayerFilter`). The server filters the players for a user without full access.
+  It sends every player to an admin, so the app filters them like the web frontend. A filter id can name a player
+  id or one of its `legacy_ids`. The local player always stays. If the filter admits no player that the app can act
+  on, `listable` ignores the filter. Without that, the pager is empty, and the Players sheet with the option below
+  needs a selected player. The local setting "Show filtered players"
+  (`SettingsRepository.showFilteredPlayers`) turns the filter off. The ⋮ menu shows it only for a user with a filter
+  and full access (`GrantedScopes.hasFullAccess`), because the server sends no other user a player outside the filter. `MainDataSource.playerListOptions` holds the grouped option and the filter. `MainDataSource.displayedPlayers`,
+  the selection and `HomeScreenViewModel` all use `pageable` with these options. The media session players
+  (`sessionPlayers`) come from `displayedPlayers` too, because the "switch player" action of the notification
+  selects a player, and a player without a page sends the selection back to the first page. Do not filter `playersData`: deep links, the media session and the
+  group dialog need every player. If the choice of the user has no page, `resolveSelectedPlayerId` selects its
+  leader, and the first player only if the leader has no page either. The saved choice does not change, so the
+  selection goes back to the player when it leaves the group. A drag in the Players sheet saves the order of
+  every player (`mergeReorderedPlayers`), also of the players that the sheet leaves out. A light, a screen, a
+  controller or an audio input does not play audio (`PlayerType.playsAudio`). `mergePlayerDataList` leaves it out
+  of `playersData` like a hidden player, so it is no playback target anywhere. The group dialog still offers it as
+  a member when the leader can group with it.
 - **Search sources**: from schema 63 (`supportsSearchSources`, server 2.10.0), `music/search` takes
   `providers`, and the filter sheet shows a source picker instead of the "In library only" switch.
   `SearchSources` (`ui/compose/search/`) makes the choices like the web frontend: "library", one
@@ -387,6 +494,29 @@ actual class PlatformFeature {
   in `State.lyrics` and offers "Transcript" in the menu once it is loaded. The expanded player loads the
   transcript of the current episode and shows it behind the lyrics button. An episode whose provider reports
   `has_transcript` false is not asked. The page has no steppers and no hide-fully-played filter.
+- **Bookmarks**: from schema 102 (`supportsBookmarks`, server 2.11), a user can bookmark a position in an
+  audiobook or a podcast episode. A bookmark belongs to one user and one copy of the item. Its position fits
+  that copy only, so a bookmark plays and seeks on its own copy. `BookmarkRepository` (`data/repository/`)
+  loads `music/bookmarks` and sends `music/set_bookmark` and `music/remove_bookmark`. A set to the same start
+  renames the bookmark. The server sends `bookmarks_updated` with the uri of the copy after each change, from
+  any client. `observe` loads the list again on that event and on each new session, so a write needs no local
+  update. A server error goes to the error bus, which shows it.
+
+  The user can rename and delete a bookmark (`Bookmark.editable`) only with `library.write`, and only if Music
+  Assistant (`stored_by_music_assistant`) or a provider with the `*_bookmarks_edit` feature keeps it.
+  `chapterListRows` puts each bookmark under the last chapter that starts at or before it, like the web
+  frontend. An item with more than one copy (`chaptersFitBookmarks` false) puts all bookmarks after the
+  chapters, because another copy can have chapters of its own. On the item page, the chapters tab lists the
+  rows. An episode without chapters gets the tab for its bookmarks. `ChapterFilter` gives the chips All,
+  Chapters and Bookmarks when the item has both kinds. All shows only while the chapters fit the bookmarks.
+  A tap plays the copy of the bookmark with `start_position`.
+
+  The expanded player loads the bookmarks of the copy that streams (`QueueTrack.provider` and
+  `streamItemId`). The queue shows them among the chapter rows of the current item (`QueueRowLayout` nested
+  rows), and a tap seeks. "Add bookmark" takes the position at the tap, in whole seconds, and the name dialog
+  suggests that position. The button uses the lyrics slot right of the transport controls. If the lyrics or
+  the transcript use the slot, "Add bookmark" is in the player menu instead. The add, rename and delete dialogs go through
+  `PlayerDialogRequest`. The car surfaces and the seek bar show no bookmarks.
 - **Track lyrics**: `LyricsRepository` (`data/repository/`) provides track lyrics and episode transcripts.
   Item Details and Now Playing use the same results and pending requests.
   Use lyrics from track metadata when available. Otherwise, request lyrics from the server.
@@ -457,6 +587,20 @@ actual class PlatformFeature {
   the last item and sets `ended` (every server 2.x that the app supports). `QueueInfo.activeItemId` gives
   null for an ended queue. The queue list marks every row as played and shows "Playback finished". Use
   `activeItemId`, not `currentItem`, to find the row that plays now.
+- **Queue sections**: from schema 133, the server marks each item that Autoplay adds
+  (`QueueTrack.addedByAutoplay`). The server adds the items of the user before the Autoplay items, so the
+  Autoplay items are the tail of the queue. `autoplaySectionStart` (`QueueSections.kt`, `ui/compose/home/`)
+  finds the first Autoplay item after the current item. It counts an item only if the item before it is
+  loaded, because the queue loads in pages. The queue list shows the "Next: Autoplay" label row before
+  that item and dims each upcoming Autoplay item. An endless mix (`isDynamicPlaylist`) has no section,
+  because the server does not mark its items. A move makes an item the user's, on the server and in
+  `QueueItems.moved`. Like the web frontend, a drop has no section limit. An item of the user that the
+  user drops among the Autoplay items plays there, and it stays when Autoplay goes off, because the
+  server removes only the marked items. "Move to end" sends `player_queues/move_item_end`,
+  which puts the item before the Autoplay items. The last row says what happens when the queue ends
+  (`queueEndNote`). It reads `QueueInfo.autoplayState`, which the Autoplay badge also reads. The bar above
+  the list names the containers of the current item and of the upcoming items of the user (`origin`).
+  For an endless mix, the bar names its seeds (`QueueInfo.sources`). The car surfaces show no sections.
 - **In-list filter**: `List.clientFiltered(query)` (`model/client/QueryFilter.kt`) filters loaded
   items on the client. Derive the visible list as raw → filter → sort in one place.
 - **Announcements**: `AnnouncementRepository` (`data/announcement/`) runs both kinds in an app scope,
@@ -566,6 +710,22 @@ actual class PlatformFeature {
 - Each transport has a generation number (`Lifecycle.gen`). The machine ignores a transport event
   or a watchdog event with an old number.
 - The auth fields of `ConnectionData` are not part of the machine. The client changes them in place.
+- **Session origin**: `SessionOrigin` (`utils/ConnectionData.kt`) is the `server_id` and the `user_id`
+  of a signed-in session. A re-connection has the same origin, so the cached data stays. Another
+  origin is a switch of the server or of the user, and the cache of the old session goes.
+  `MainDataSource` reuses `Stale` players only for the origin of the data (`cachedOrigin`), and
+  calls `clearAllData` for another one. A repository that keys a map by an item id, a queue id or
+  a player id empties it on `sessionState.originChanges()` (lyrics, waveforms, Sendspin delays),
+  because an id is unique on its server only. The screen ViewModels live with their top-level
+  navigation entry (`rememberViewModelStoreNavEntryDecorator` in `TopLevelNavRoot`), so a new
+  session gets new ViewModels. The Main entry serves one origin (`Nav.Main.origin`): a reconnect
+  that lands on another origin replaces the entry, because the same address can answer as another
+  server. A seamless reconnect keeps the screen and the ViewModels.
+- **Known servers**: the app keeps one token for each server and user (`SettingsRepository.getToken`),
+  and the users of each server (`knownUsers`). A logout keeps the token, so the user can sign in
+  again from the Known servers list with one tap. `ServerSwitcher` (`connection/`) ends the session,
+  connects the route and lets the saved sign-in run. See the "Known servers" section of
+  `.claude/settings-screen.md`.
 
 ## HTTP Clients
 
@@ -576,6 +736,11 @@ actual class PlatformFeature {
 - iOS (`IosHttpClientFactory`): Darwin. `handleChallenge` answers a client-certificate challenge with the identity
   in `KeychainClientIdentity`, only while `clientCertificateAlias` is set. The Darwin engine owns its session pool,
   so `KtorServiceClient` makes a new client when the certificate changes.
+- `create(WebSocketPing.OFF)` gives a client whose engine sends no WebSocket ping. On Android, OkHttp fails a
+  socket whose pong comes later than the 10 s ping interval. The MA session keeps the ping, so a half-open socket
+  fails within about 20 s. The Sendspin audio link (`SendspinLocalPlayerFactory`) takes none: the send-ahead burst
+  of a stream start delays its pong past 10 s on a slow link, and the clock probes of the module watch that link.
+  The module installs its WebSockets plugin without a ping for the same reason, so the Darwin link has none either.
 
 ## Artwork Loading
 
@@ -714,9 +879,9 @@ The built-in player is the `:sendspin-kmp` Gradle module (`io.music_assistant.se
 - `state: StateFlow<PlayerState>` is `Disabled`, `Connecting`, `Connected`, `Reconnecting`, or `Failed`. `Connected` carries the player id, the server name, the clock quality, and the audio status.
 - `events: Flow<PlayerEvent>` carries `PlaybackStarted`, `PlaybackStopped(cause)`, `ServerRefreshNeeded`, `FocusRegained`, and `Warning(code)`.
 - `hold(held)` is the local pause. While held, the player is silent and discards the audio that it gets, with no server round trip. `LocalPlayerAdapter` holds on every local Pause. It releases on every play intent: a local Play, Next, Previous or seek, a `PlayDispatcher` request or a queue-item tap for the local player. It also releases when the server reports that the player is not playing. A `stream/start` while held gives `StreamStartedWhileHeld`, and the adapter sends the pause again. A Play that releases a hold sends a pause before the play, so the server starts a new stream. `LocalCommandQueue.sendOrDrop` sends Play, Next, Previous and seeks. It waits up to 10 s for the session and for the queued commands, then it sends the command or drops it. It never queues them. A `Starved` stop (the buffer ran dry while the audio link was down) is the same local pause, and the player never resumes on its own. The adapter reports `wantsSession` while the player plays or a hold waits for the server, so `MainDataSource` keeps the MA session alive: it stays `Reconnecting` instead of `Disconnected.Backgrounded` until the server confirms the pause.
-- `checkConnection()` asks for a connection check. `LocalPlayerAdapter` calls it on each app foreground (`ServiceClient.foregroundEvents`). A long background can leave the player in a 30 s backoff, or on a dead link that the clock probe finds only after about 20 s. After a check, a waiting reconnect starts at once from attempt 0. A connected player sends a probe burst at once. While the bursts after a check stay silent, the next burst starts with no wait, so a dead link ends after 3 silent bursts (6.6 s). A burst always has 8 probes, as the spec needs. After a probe gets no reply in 1.5 s, the next probes wait 100 ms for a reply, so a silent burst lasts 2.2 s. Without a check, the stall tolerance does not change. A check during a connect attempt ends the backoff that follows the attempt.
+- `checkConnection()` asks for a connection check. `LocalPlayerAdapter` calls it on each app foreground (`ServiceClient.foregroundEvents`). A long background can leave the player in a 30 s backoff, or on a dead link that the clock probe finds only after about 20 s. After a check, a waiting reconnect starts at once from attempt 0. A connected player sends a probe burst at once. While the bursts after a check stay silent, the next burst starts with no wait, so a dead link ends after 3 silent bursts (6.6 s). A burst always has 8 probes, as the spec needs. After a probe gets no reply in 1.5 s, the next probes wait 100 ms for a reply, so a silent burst lasts 2.2 s. A burst is silent only if no frame from the server arrived in it: audio is life, so a slow link that delays the replies behind a send-ahead burst stays up. Without a check, the stall tolerance does not change. A check during a connect attempt ends the backoff that follows the attempt.
 - Server-started playback: the audio link lives with the process, so the server can start a stream on the phone while the MA session is torn down in the background. `wantsSession` then calls `onPlaybackActive`, which reconnects a `Backgrounded` session like a car host does, so the events arrive and the app shows the playback. Android starts the media service on the next foreground, because Android 12 forbids a foreground-service start from the background, and the OS may kill the process before that. Local commands need the MA session and a `Connected` player, because the server drops a command for a player it cannot reach: the command queue waits for both. `prepareQueue(queueId)` is the one entry for a play intent that is not a `PlayerAction` (`PlayDispatcher`, a queue-item tap): for an owned queue it lifts the hold and waits for the connection.
-- The server hides the phone by default (`hide_in_ui`), so `MainDataSource` looks the local player up in the full `players/all` list and forwards its server state to the adapter whether or not the server lists it (`forwardLocalPlayer`). `LocalPlayerAdapter.ownsQueue` names the local player by its id, its own queue id, or the queue it is synced to, and every queue event for one of these goes to the adapter. `mergePlayerDataList` builds the local entry from the adapter only, with its sync parent from its own server state. Grouping follows the web frontend: only a listed player is a child candidate or offers children. So a server user who un-hides the phone can group it from the web, and the app then offers the phone in every group dialog and lets it lead a group (`SelectPlayerSheet` shows its group button). A hidden phone takes no part in grouping.
+- The server hides the phone by default (`hide_in_ui`), so `MainDataSource` looks the local player up in the full `players/all` list and forwards its server state to the adapter whether or not the server lists it (`forwardLocalPlayer`). `LocalPlayerAdapter.ownsQueue` names the local player by its id, its own queue id, or the queue it is synced to, and every queue event for one of these goes to the adapter. `mergePlayerDataList` builds the local entry from the adapter only, with its sync parent from its own server state. Only a listed player is a child candidate or offers children. So a server user who un-hides the phone can group it from the web, and the app then offers the phone in every group dialog and lets it lead a group (`SelectPlayerSheet` shows its group button). A hidden player (`hide_in_ui`) is in no list, but `MainDataSource` keeps it (`Player.isEnabled`): the group dialog of its leader shows it while it is a member, so that it can leave the group.
 - Ports the app implements: `AudioSink`, `DecoderFactory`, `SendspinKeyStore`, and `Endpoint.WebRtc.openChannel`. The optional `VolumeControl` (`LocalPlayerConfig.volume`) lets the server set the device volume; the app offers it only with the opt-in setting (see `.claude/volume-control.md`). On Android the module has the sink, the decoders, the audio dispatcher (`sendspinAudioDispatcher`), the clock (`ElapsedRealtimeClock`) and the online flow (`connectivityOnline`), in package `io.music_assistant.sendspin.android`. That package uses `api` only. The app keeps `SettingsSendspinKeyStore`, because a different store would lose the existing player identity.
 - The app depends on `sendspin.api` and the root factory only. Every other declaration in the module is `internal`, so the compiler rejects a new leak. The module compiles in explicit API mode. `sendspin-kmp/api/sendspin-kmp.klib.api` is the committed public API, checked by `checkKotlinAbi`; after an intended API change run `./gradlew :sendspin-kmp:updateKotlinAbi` (macOS). The Noise primitives are a private default of the composition root, not an app port.
 
@@ -724,7 +889,7 @@ The built-in player is the `:sendspin-kmp` Gradle module (`io.music_assistant.se
 
 **App side** (`composeApp`):
 - `data/LocalPlayerAdapter` owns the player and everything about the MA player model: optimistic UI, the offline command queue, and server event reconciliation. `LocalPlayerFactory` builds the player from the platform ports (sink, decoders, key store), so a test gives the adapter a fake player (`LocalPlayerAdapterTest`).
-- `data/LocalPlayerEndpoints` derives the endpoint from the MA session. A WebRTC session gets the data channel. A direct session gets the proxied WebSocket at `<wsUrl>/sendspin`, or the custom Sendspin server from settings. The proxy needs the `auth` message before `client/init`, so the endpoint carries the MA token. The custom connection sends the token only while "Sign in through Music Assistant" is on (`SendspinConnectionAuth`). Turn it off for a plain Sendspin server, because the spec does not let a client send a message before `client/init`. A reconnecting or backgrounded MA session keeps the last endpoint. Each Sendspin connection attempt needs a new data channel. From server schema 49 (`LABEL_ROUTED_CHANNELS_SCHEMA`), the app opens it in-band on the live peer, so the MA session continues. On an older server, or if the new channel does not open, the app renegotiates the peer connection.
+- `data/LocalPlayerEndpoints` derives the endpoint from the MA session. A WebRTC session gets the data channel. A direct session gets the proxied WebSocket at `<wsUrl>/sendspin`, or the custom Sendspin server from settings. The proxy needs the `auth` message before `client/init`, so the endpoint carries the MA token. The custom connection sends the token only while "Sign in through Music Assistant" is on (`SendspinConnectionAuth`). Turn it off for a plain Sendspin server, because the spec does not let a client send a message before `client/init`. A reconnecting or backgrounded MA session keeps the last endpoint. Each Sendspin connection attempt needs a new data channel. From server schema 49 (`LABEL_ROUTED_CHANNELS_SCHEMA`), the app opens it in-band on the live peer, so the MA session continues. On an older server, or if the new channel does not open, the app renegotiates the peer connection. If the player never connected on a reopened channel, the next attempt renegotiates, once until the player connects again, because a connected peer can lose its throughput and stall every channel on it. A restart after a channel on which the player connected (a settings change, a device audio share) reopens.
 - Sinks and decoders: Android uses `AudioTrackSink` and `AndroidDecoderFactory` from the module. On iOS, `player/local/` holds `AudioQueueSink` and pass-through `IosDecoderFactory` (the native player decodes).
 - The control plane stays on the MA REST API. Sendspin carries audio only: role `player@v1`, and role `source@v1` while the device audio is shared.
 - Spec 1.0.0-rc1 says that every client offers the Pairing PSK method. On `SPEC_1_0`, `NoiseSession` offers and accepts the pairing PSK always. The stored `pairing_psk_enabled` flag of a 9.x `management/set-pairing-config` applies to `LEGACY_9` only.
@@ -760,7 +925,7 @@ Android foreground services integrate with Sendspin through MainDataSource:
 - Supports library browsing via `AutoLibrary`
 - Shows a Home tab that copies the app home page. The tab has one browsable item for each
   recommendation row. `visibleHomeFolders` (`ui/compose/home/HomeRowsConfig.kt`) filters and
-  orders the rows. It uses the same rules and the same `homeRowsConfig` as the app. The Shortcuts
+  orders the rows. It uses the same rules and the same `discover.rows` layout as the app. The Shortcuts
   row is not in the tab. The user turns the tab on or off in Settings → Car → Tabs.
 - All actions go through `MainDataSource.playerAction()` and `queueAction()`
 - Publishes browse-row and queue-row artwork as opaque, read-only `content://` URIs through

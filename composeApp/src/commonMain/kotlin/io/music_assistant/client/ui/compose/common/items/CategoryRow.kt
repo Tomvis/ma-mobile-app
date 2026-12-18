@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -70,6 +71,7 @@ import io.music_assistant.client.ui.compose.grid.GridItem
 import io.music_assistant.client.ui.compose.grid.gridItemMinSize
 import io.music_assistant.client.ui.compose.item.ItemList
 import io.music_assistant.client.ui.utils.DisplayString
+import io.music_assistant.client.ui.utils.menuHeightBound
 import io.music_assistant.client.ui.utils.toDisplayString
 import musicassistantclient.composeapp.generated.resources.Res
 import musicassistantclient.composeapp.generated.resources.action_view_all
@@ -91,10 +93,12 @@ fun <T, U> CategoryRow(
     progressActions: ProgressActions? = null,
     providerIconFetcher: ProviderIconFetcher,
     viewAllColor: Color = MaterialTheme.colorScheme.primary,
+    headerActions: @Composable () -> Unit = {},
 ) {
     if (data is DataState.Data) {
         CategoryRow(
             itemCategory = itemCategoryProvider(data.data),
+            headerActions = headerActions,
             onNavigateClick = onNavigateClick,
             containerItem = containerItem,
             onNavigateToList = onNavigateToList,
@@ -145,15 +149,20 @@ fun <T> CategoryRow(
     progressActions: ProgressActions? = null,
     providerIconFetcher: ProviderIconFetcher,
     viewAllColor: Color = MaterialTheme.colorScheme.primary,
+    // Shown before the filter, for a row-specific control.
+    headerActions: @Composable () -> Unit = {},
 ) {
-    if (itemCategory.items.isEmpty() && itemCategory.filter == null) {
+    if (itemCategory.items.isEmpty() && itemCategory.filter == null && itemCategory.emptyText == null) {
         return
     }
 
     val title = itemCategory.title.string()
     CategoryRow(
         title = title,
+        subtitle = itemCategory.subtitle?.string(),
+        emptyText = itemCategory.emptyText?.string(),
         actions = {
+            headerActions()
             if (itemCategory.filter != null) {
                 FilterSelector(
                     label = itemCategory.filter.label.string(),
@@ -189,6 +198,9 @@ fun <T> CategoryRow(
 @Composable
 fun CategoryRow(
     title: String,
+    subtitle: String? = null,
+    // Shown in place of the items when there are none.
+    emptyText: String? = null,
     actions: @Composable () -> Unit = {},
     onNavigateClick: (AppMediaItem) -> Unit,
     containerItem: AppMediaItem? = null,
@@ -325,10 +337,36 @@ fun CategoryRow(
         RowWithTitle(
             modifier = modifier,
             title = {
-                Text(title)
+                Column {
+                    // A title above a subtitle keeps one line, so the subtitled rows keep one header height.
+                    Text(
+                        text = title,
+                        maxLines = if (subtitle == null) Int.MAX_VALUE else 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    subtitle?.let {
+                        Text(
+                            text = it,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
             },
             actions = actions,
         ) {
+            emptyText?.takeIf { mediaItems.isEmpty() }?.let { text ->
+                item(contentType = "Empty") {
+                    Text(
+                        text = text,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 16.dp),
+                    )
+                }
+            }
             stackedPairs?.let { pairs ->
                 itemsIndexed(
                     items = pairs,
@@ -382,16 +420,20 @@ private fun RowWithTitle(
     Column(modifier) {
         Row(
             modifier = Modifier
-                .height(56.dp)
+                // The header grows past 56 dp for a subtitle at a large font scale, instead of a clip.
+                .heightIn(min = 56.dp)
                 .fillMaxWidth()
-                .padding(start = 16.dp),
+                .padding(start = 16.dp, top = 4.dp, bottom = 4.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            ProvideTextStyle(
-                value = MaterialTheme.typography.titleMedium,
-            ) {
-                title()
+            // The title yields to the actions, so a long title or subtitle ends in an ellipsis.
+            Box(Modifier.weight(1f, fill = false)) {
+                ProvideTextStyle(
+                    value = MaterialTheme.typography.titleMedium,
+                ) {
+                    title()
+                }
             }
 
             Row {
@@ -414,8 +456,12 @@ data class ItemCategory<T>(
     val id: String,
     val title: DisplayString,
     val items: List<AppMediaItem>,
+    // An optional line under the title, from the server (recommendation rows).
+    val subtitle: DisplayString? = null,
     val list: ItemList? = null,
     val filter: Filter<T>? = null,
+    // Keeps the row on screen without items, with this text in place of them.
+    val emptyText: DisplayString? = null,
     val lazyListKey: String = id,
     val tag: String? = null,
 ) {
@@ -492,6 +538,7 @@ private fun <T> FilterSelector(
         )
 
         DropdownMenu(
+            modifier = Modifier.menuHeightBound(),
             expanded = expanded,
             onDismissRequest = { expanded = false },
         ) {

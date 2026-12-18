@@ -100,7 +100,7 @@ Columns: Web 2.10, Web 2.11, Phone, AA (Android Auto), CP (CarPlay).
 | Feature | Web 2.10 | Web 2.11 | Phone | AA | CP | Class | Note |
 |---|---|---|---|---|---|---|---|
 | Recommendation rows | yes | yes | yes | yes | yes | Parity | `music/recommendations` and `recommendations/items` |
-| Row reorder and hide | yes | yes | yes | n/a | n/a | Parity | AA uses the same `homeRowsConfig` |
+| Row reorder and hide | yes | yes | yes | n/a | n/a | Parity | Synced with the web in `discover.rows`; AA uses the same layout |
 | Shortcuts row | yes | yes | yes | no | no | Parity | Reads `sidebar.shortcuts`, resolves with `item_by_uri` |
 | Add or remove a shortcut | yes | yes | no | no | no | Missing | Write `sidebar.shortcuts` with `auth/user/update` |
 | In progress and recently played rows | yes | yes | part | part | part | Adjust-partial | Web adds the rows itself. App shows them only if the server sends them as recommendations |
@@ -173,7 +173,7 @@ Columns: Web 2.10, Web 2.11, Phone, AA (Android Auto), CP (CarPlay).
 | Radio page | yes | yes | yes | n/a | n/a | Parity | `radio_versions`; finite stations expose `radio_tracks` |
 | Genre page | yes | yes | yes | no | no | Parity | One tab for each `genres/overview` row with items, 25 items each |
 | Descriptions, biography, publisher, narrators | yes | yes | no | no | no | Adjust-partial | The DTO parses the fields. No screen renders them |
-| User-customizable detail rows | no | yes | no | n/a | n/a | Missing | Low value on a phone |
+| User-customizable detail rows | no | yes | artist page | n/a | n/a | Adjust-partial | Issues #1563 and #1564. The artist page reads and saves `artist.rows`, `artist.discographyTypes` and `artist.rowSources`, and has an edit mode with "Reset to default". The other detail pages have no rows |
 | Find in list | no | no | yes | n/a | n/a | Parity | App extra |
 
 ### 4.6 Item actions

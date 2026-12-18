@@ -315,6 +315,18 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
             },
         )
 
+        /** Moves the item behind the user's own items, in front of the Autoplay items (every server 2.x). */
+        fun moveItemEnd(
+            queueId: String,
+            queueItemId: String,
+        ) = Request(
+            command = APICommands.PLAYER_QUEUES_MOVE_ITEM_END,
+            args = buildJsonObject {
+                put("queue_id", JsonPrimitive(queueId))
+                put("queue_item_id", JsonPrimitive(queueItemId))
+            },
+        )
+
         fun removeItem(
             queueId: String,
             queueItemId: String,
@@ -614,6 +626,28 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
     data object Provider {
         fun all() = Request(command = APICommands.PROVIDERS)
 
+        /** All provider manifests, including their `menu_actions`. Needs `providers.read`. */
+        fun manifests() = Request(command = APICommands.PROVIDERS_MANIFESTS)
+
+        /**
+         * Runs a menu action a provider instance declares for a media item. [playerId] is passed
+         * for an action that requires a player, and is null for any other.
+         */
+        fun invokeMenuAction(
+            instanceId: String,
+            actionId: String,
+            uri: String,
+            playerId: String? = null,
+        ) = Request(
+            command = APICommands.PROVIDERS_INVOKE_MENU_ACTION,
+            args = buildJsonObject {
+                put("instance_id", JsonPrimitive(instanceId))
+                put("action_id", JsonPrimitive(actionId))
+                put("uri", JsonPrimitive(uri))
+                if (playerId != null) put("player_id", JsonPrimitive(playerId))
+            },
+        )
+
         /** The users a playlist can be shared with, the caller included. Server 2.11. */
         fun shareCandidates() = Request(command = APICommands.CONFIG_PROVIDERS_SHARE_CANDIDATES)
 
@@ -721,6 +755,8 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
                 if (collapseCollections) put("collapse_collections", JsonPrimitive(true))
             },
         )
+
+        fun getCollectionByTitle(title: String) = getCollection("audiobook___$title")
 
         fun getCollection(itemId: String) = Request(
             command = APICommands.MUSIC_AUDIOBOOKS_GET_COLLECTION,
@@ -900,12 +936,14 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
 
         /**
          * The discography of a library artist as MusicBrainz knows it (server 2.11): the library
-         * albums, and an external album for each release outside the library.
+         * albums, and an external album for each release outside the library. [albumTypes] limits
+         * it to releases of those types; a server without the argument ignores it.
          */
-        fun getDiscography(libraryItemId: String) = Library.subItems(
+        fun getDiscography(libraryItemId: String, albumTypes: List<String> = emptyList()) = Library.subItems(
             APICommands.MUSIC_ARTISTS_DISCOGRAPHY,
             libraryItemId,
             ServerMediaItem.LIBRARY_PROVIDER,
+            albumTypes = albumTypes,
         )
     }
 
@@ -1113,6 +1151,7 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
             shuffle: Boolean = false,
             startFromBeginning: Boolean = false,
             sort: SortOption? = null,
+            startPosition: Double? = null,
         ) = Request(
             command = APICommands.PLAYER_QUEUES_PLAY_MEDIA,
             args = buildJsonObject {
@@ -1121,6 +1160,7 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
                 put("radio_mode", JsonPrimitive(endlessMixMode))
                 put("queue_id", JsonPrimitive(queueOrPlayerId))
                 startItem?.let { put("start_item", JsonPrimitive(it)) }
+                startPosition?.let { put("start_position", JsonPrimitive(it)) }
                 // Absent flags keep the default of the server: an omitted `shuffle` follows the
                 // queue setting, and a server before the flag ignores an unknown argument anyway.
                 if (shuffle) put("shuffle", JsonPrimitive(true))
@@ -1257,6 +1297,7 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
             providerInstanceIdOrDomain: String,
             limit: Int? = null,
             providerFilter: String? = null,
+            albumTypes: List<String> = emptyList(),
         ) = Request(
             command = command,
             args = buildJsonObject {
@@ -1264,6 +1305,8 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
                 put("provider_instance_id_or_domain", JsonPrimitive(providerInstanceIdOrDomain))
                 limit?.let { put("limit", JsonPrimitive(it)) }
                 providerFilter?.let { put("provider_filter", JsonPrimitive(it)) }
+                albumTypes.takeIf { it.isNotEmpty() }
+                    ?.let { types -> put("album_types", JsonArray(types.map(::JsonPrimitive))) }
             },
         )
     }
@@ -1417,6 +1460,46 @@ data class Request @OptIn(ExperimentalUuidApi::class) constructor(
         fun url() = Request(command = APICommands.PARTY_URL)
 
         fun config() = Request(command = APICommands.PARTY_CONFIG)
+    }
+
+    /** Bookmarks of the user on audiobooks and podcast episodes. Server 2.11 (`supportsBookmarks`). */
+    data object Bookmark {
+        /** The bookmarks of every copy of the item that the user can see. */
+        fun list(mediaType: MediaType, itemId: String, providerInstanceIdOrDomain: String) = Request(
+            command = APICommands.MUSIC_BOOKMARKS,
+            args = buildJsonObject {
+                put("media_type", JsonPrimitive(mediaType.serverValue))
+                put("item_id", JsonPrimitive(itemId))
+                put("provider_instance_id_or_domain", JsonPrimitive(providerInstanceIdOrDomain))
+            },
+        )
+
+        /** Adds a bookmark at [start] seconds on the copy, or renames the one there. */
+        fun set(mediaType: MediaType, providerInstanceId: String, providerItemId: String, start: Double, name: String) =
+            Request(
+                command = APICommands.MUSIC_SET_BOOKMARK,
+                args = buildJsonObject {
+                    putBookmarkCopy(mediaType, providerInstanceId, providerItemId, start)
+                    put("name", JsonPrimitive(name))
+                },
+            )
+
+        fun remove(mediaType: MediaType, providerInstanceId: String, providerItemId: String, start: Double) = Request(
+            command = APICommands.MUSIC_REMOVE_BOOKMARK,
+            args = buildJsonObject { putBookmarkCopy(mediaType, providerInstanceId, providerItemId, start) },
+        )
+
+        private fun JsonObjectBuilder.putBookmarkCopy(
+            mediaType: MediaType,
+            providerInstanceId: String,
+            providerItemId: String,
+            start: Double,
+        ) {
+            put("media_type", JsonPrimitive(mediaType.serverValue))
+            put("provider_instance_id", JsonPrimitive(providerInstanceId))
+            put("provider_item_id", JsonPrimitive(providerItemId))
+            put("start", JsonPrimitive(start))
+        }
     }
 
     data object Builtin {

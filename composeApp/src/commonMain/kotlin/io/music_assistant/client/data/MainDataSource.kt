@@ -13,6 +13,8 @@ import io.music_assistant.client.data.factory.QueueFactory
 import io.music_assistant.client.data.model.client.ImageType
 import io.music_assistant.client.data.model.client.Player
 import io.music_assistant.client.data.model.client.PlayerData
+import io.music_assistant.client.data.model.client.PlayerFilter
+import io.music_assistant.client.data.model.client.PlayerListOptions
 import io.music_assistant.client.data.model.client.Queue
 import io.music_assistant.client.data.model.client.QueueInfo
 import io.music_assistant.client.data.model.client.QueueItems
@@ -27,6 +29,7 @@ import io.music_assistant.client.data.model.client.items.LongFormSeekDefaults
 import io.music_assistant.client.data.model.client.items.PlayableItem
 import io.music_assistant.client.data.model.client.items.Track
 import io.music_assistant.client.data.model.client.items.image
+import io.music_assistant.client.data.model.client.pageable
 import io.music_assistant.client.data.model.server.AI_RADIO_DOMAIN
 import io.music_assistant.client.data.model.server.AI_RADIO_QUEUE_DJ_SCOPES
 import io.music_assistant.client.data.model.server.AI_RADIO_STATIONS_SCOPES
@@ -74,8 +77,10 @@ import io.music_assistant.client.ui.compose.home.QueueDisplayRow
 import io.music_assistant.client.utils.AuthProcessState
 import io.music_assistant.client.utils.DataConnectionState
 import io.music_assistant.client.utils.HasConnectionData
+import io.music_assistant.client.utils.SessionOrigin
 import io.music_assistant.client.utils.SessionState
 import io.music_assistant.client.utils.currentTimeMillis
+import io.music_assistant.client.utils.origin
 import io.music_assistant.client.utils.resultAs
 import io.music_assistant.client.utils.resultAsEach
 import kotlinx.coroutines.CoroutineScope
@@ -210,6 +215,12 @@ class MainDataSource(
     private val _queueInfos = MutableStateFlow<List<QueueInfo>>(emptyList())
 
     /**
+     * The origin of the cached data, or null while nothing is cached. Stale data is reused only
+     * by a session of the same origin: a session of another server or user is not a re-connection.
+     */
+    private var cachedOrigin: SessionOrigin? = null
+
+    /**
      * What the signed-in user may do, from `auth/scopes` and the user's role. Write actions
      * that the user cannot run stay hidden. Fails closed: [GrantedScopes.NONE] until the table
      * arrives, and after a failed fetch.
@@ -287,7 +298,7 @@ class MainDataSource(
             .stateIn(this, SharingStarted.Eagerly, false)
 
     /** The optional `play_media` flags of the server ([playMediaSupport]). None while no session is up. */
-    val playMediaSupport: StateFlow<PlayMediaSupport> =
+    override val playMediaSupport: StateFlow<PlayMediaSupport> =
         apiClient.sessionState
             .map { playMediaSupport((it as? HasConnectionData)?.serverInfo?.schemaVersion) }
             .stateIn(this, SharingStarted.Eagerly, PlayMediaSupport.NONE)
@@ -416,23 +427,35 @@ class MainDataSource(
     }
 
     /**
+     * What the player lists leave out: the grouped players, unless the user lists them, and the
+     * players outside the `player_filter` of the user, unless the user shows them.
+     */
+    val playerListOptions: StateFlow<PlayerListOptions> =
+        combine(
+            userPreferences.showGroupedPlayers,
+            userPreferences.playerFilter,
+            settings.showFilteredPlayers,
+        ) { showGrouped, filterIds, showFiltered ->
+            PlayerListOptions(showGrouped, PlayerFilter(filterIds.takeUnless { showFiltered }.orEmpty()))
+        }.stateIn(this, SharingStarted.Eagerly, PlayerListOptions())
+
+    /**
      * The players the pager shows. An unreachable player is only listed dimmed: its stale queue
      * or "playing" state must not keep the media service, the notification or the Wi-Fi lock.
      */
     val displayedPlayers: StateFlow<List<PlayerData>> =
         playersData
             .mapNotNull { it as? DataState.Data<List<PlayerData>> }
-            .map { it.data.filter { data -> data.player.isSelectable } }
+            .combine(playerListOptions) { state, options -> state.data.pageable(options) }
             .stateIn(this, SharingStarted.Eagerly, emptyList())
 
     /**
-     * Persisted user choice. Restored from settings on startup and written
-     * only by [selectPlayer]; the persistence collector in [init] mirrors
-     * non-null values into [SettingsRepository.lastSelectedPlayerId] for
-     * the next app launch.
+     * Persisted user choice of the server of [cachedOrigin]. Loaded when a session gets
+     * another origin and written only by [selectPlayer]; the persistence collector in [init]
+     * mirrors non-null values into [SettingsRepository.setLastSelectedPlayerId] for the next
+     * session on that server.
      */
-    private val _userSelectedPlayerId =
-        MutableStateFlow(settings.lastSelectedPlayerId.value)
+    private val _userSelectedPlayerId = MutableStateFlow<String?>(null)
 
     /**
      * Effective selection consumed by the rest of the data source and UI.
@@ -445,15 +468,15 @@ class MainDataSource(
         combine(
             _playersData,
             _userSelectedPlayerId,
-        ) { playersDataState, user ->
-            val visibleIds = (playersDataState as? DataState.Data)
-                ?.data?.filter { it.player.isSelectable }?.map { it.playerId }
-                .orEmpty()
+            playerListOptions,
+        ) { playersDataState, user, options ->
+            val players = (playersDataState as? DataState.Data)?.data.orEmpty()
             resolveSelectedPlayerId(
-                visiblePlayerIds = visibleIds,
+                visiblePlayerIds = players.pageable(options).map { it.playerId },
                 userChoice = user,
+                userChoiceLeader = user?.let { players.byId(it) }?.player?.leaderId,
             )
-        }.stateIn(this, SharingStarted.Eagerly, settings.lastSelectedPlayerId.value)
+        }.stateIn(this, SharingStarted.Eagerly, null)
 
     /**
      * Public view of the effective selection. Consumers that pair it with a player list
@@ -471,13 +494,21 @@ class MainDataSource(
     override val selectedPlayer: PlayerData?
         get() = _selectedPlayerId.value?.let { id -> (_playersData.value as? DataState.Data)?.data?.byId(id) }
 
+    override val selectedPlayerFlow: Flow<PlayerData?> =
+        combine(playersData, selectedPlayerId) { listState, selectedId ->
+            selectedId?.let { id -> (listState as? DataState.Data)?.data?.byId(id) }
+        }
+
+    override fun observePosition(queueId: String): Flow<Double> = positionTracker.observe(queueId)
+
     // --- Canonical media-session "now playing" source ---
     // Single source of truth for what the MediaSession / notification presents,
     // consumed by the Android SharedMediaSessionManager (the sole session writer)
-    // and its transport callback. See [isSessionEligible] for who qualifies.
+    // and its transport callback. See [isSessionEligible] for who qualifies. Built from the
+    // pager players, because [selectPlayer] resolves against them: a player without a page
+    // (grouped, or outside the player filter) would send the switch back to the first page.
     private val sessionPlayers: StateFlow<List<PlayerData>> =
-        playersData
-            .mapNotNull { (it as? DataState.Data)?.data }
+        displayedPlayers
             .map { list -> list.filter(::isSessionEligible) }
             .stateIn(this, SharingStarted.Eagerly, emptyList())
 
@@ -624,6 +655,16 @@ class MainDataSource(
                         watchJob = watchApiEvents()
 
                         if (sessionState.dataConnectionState is DataConnectionState.Authenticated) {
+                            val origin = sessionState.origin()
+                            if (cachedOrigin != null && origin != cachedOrigin) {
+                                log.i { "Session origin changed - dropping the cached data" }
+                                clearAllData()
+                            }
+                            if (origin != cachedOrigin) {
+                                // The player choice belongs to the server, so the new one starts from its own.
+                                _userSelectedPlayerId.value = origin?.let { settings.getLastSelectedPlayerId(it.serverId) }
+                            }
+                            cachedOrigin = origin
                             when (val currentState = _serverPlayers.value) {
                                 is DataState.Stale -> {
                                     log.i { "Recovering from ${currentState.reason} stale state" }
@@ -891,7 +932,7 @@ class MainDataSource(
             _userSelectedPlayerId
                 .filterNotNull()
                 .distinctUntilChanged()
-                .collect { settings.setLastSelectedPlayerId(it) }
+                .collect { id -> cachedOrigin?.let { settings.setLastSelectedPlayerId(it.serverId, id) } }
         }
         // The system media surfaces (the media session, Android Auto, CarPlay) show a window
         // around the current item of the local player and of the now-playing player. The
@@ -1095,6 +1136,10 @@ class MainDataSource(
      */
     private fun clearAllData() {
         log.i { "Clearing all cached data" }
+        cachedOrigin = null
+        // Server-scoped: a uri or a provider item id can repeat on another server, so an
+        // old override must not set the heart of the new now-playing track.
+        _favoriteOverrides.value = emptyMap()
         _serverPlayers.update { DataState.NoData() }
         _queueInfos.update { emptyList() }
         queueItemsStore.clear()
@@ -1415,6 +1460,15 @@ class MainDataSource(
                         }
                 }
 
+                is QueueAction.MoveToEnd -> {
+                    apiClient.sendRequest(
+                        Request.Queue.moveItemEnd(
+                            queueId = action.queueId,
+                            queueItemId = action.queueItemId,
+                        ),
+                    )
+                }
+
                 is QueueAction.Transfer -> {
                     apiClient.sendRequest(
                         Request.Queue.transfer(
@@ -1438,7 +1492,7 @@ class MainDataSource(
                     when (event) {
                         is PlayerAddedEvent -> {
                             playerFactory.create(event.data)
-                                .takeIf { it.isListed }
+                                .takeIf { it.isEnabled }
                                 ?.let { newPlayer ->
                                     _serverPlayers.update { oldState ->
                                         when (oldState) {
@@ -1491,11 +1545,11 @@ class MainDataSource(
                                     is DataState.Data -> {
                                         val players = oldState.data
                                         DataState.Data(
-                                            if (data.isListed) {
+                                            if (data.isEnabled) {
                                                 if (players.any { it.id == data.id }) {
                                                     players.map { if (it.id == data.id) data else it }
                                                 } else {
-                                                    players + data // Player just became visible
+                                                    players + data // Player just became known
                                                 }
                                             } else {
                                                 players.filter { it.id != data.id }
@@ -1711,9 +1765,10 @@ class MainDataSource(
             apiClient.sendRequest(Request.Player.all())
                 .resultAsEach<ServerPlayer>()?.let { playerFactory.createList(it) }
                 ?.let { list ->
-                    val visiblePlayers = list.filter { it.isListed }
+                    // A hidden player stays: it is in no list, but a group shows it as a member.
+                    val enabledPlayers = list.filter { it.isEnabled }
                     _serverPlayers.update {
-                        DataState.Data(visiblePlayers)
+                        DataState.Data(enabledPlayers)
                     }
                     // Forward to repository: real player if found, synthetic if not. The local
                     // player is looked up in the full list: the server hides it by default, and
@@ -1819,9 +1874,11 @@ class MainDataSource(
          * Resolution order:
          *  1. [userChoice] if it appears in [visiblePlayerIds] — persisted
          *     explicit pick.
-         *  2. First visible player — fallback when no user choice or when
+         *  2. [userChoiceLeader] if it appears in [visiblePlayerIds] — the
+         *     user's choice plays in a group and only its leader is visible.
+         *  3. First visible player — fallback when no user choice or when
          *     the user's choice is offline.
-         *  3. `null` when [visiblePlayerIds] is empty.
+         *  4. `null` when [visiblePlayerIds] is empty.
          */
         /**
          * True when the player may back the media session / notification.
@@ -1838,9 +1895,10 @@ class MainDataSource(
         internal fun resolveSelectedPlayerId(
             visiblePlayerIds: List<String>,
             userChoice: String?,
+            userChoiceLeader: String? = null,
         ): String? {
             if (userChoice != null && userChoice in visiblePlayerIds) return userChoice
-            return visiblePlayerIds.firstOrNull()
+            return userChoiceLeader?.takeIf { it in visiblePlayerIds } ?: visiblePlayerIds.firstOrNull()
         }
 
         /**
@@ -1848,8 +1906,10 @@ class MainDataSource(
          * server players in the saved order. The server copy of the local player is left out:
          * the adapter is its source of truth, and the server hides the phone by default. The
          * local player gets its sync parent from its own server state, so the "playing with"
-         * overlay is as stable as the state. Grouping follows the web frontend: only a listed
-         * player is a child candidate or offers children, so a hidden phone takes no part.
+         * overlay is as stable as the state. Only a listed player is a child candidate or offers
+         * children. A hidden player is in no list: a leader shows it only while it is a member,
+         * so that it can leave the group. A player that does not play audio is in no list
+         * either, and it is a child candidate like any other player.
          */
         internal fun mergePlayerDataList(
             localPlayerId: String,
@@ -1866,11 +1926,12 @@ class MainDataSource(
                     ids.indexOf(player.id).takeIf { it >= 0 } ?: Int.MAX_VALUE
                 }
             } ?: serverPlayers.sortedBy { it.name }
-            val remotePlayers = others.filter { it.id != localPlayerId }
+            val listed = others.filter { it.isListed }
+            val remotePlayers = listed.filter { it.id != localPlayerId && it.playsAudio }
             // Grouping is a command, so an unreachable player is no candidate:
             // the server would drop the set_members call for it.
             val candidates = others.filter { it.isAvailable }
-            val localListed = others.any { it.id == localPlayerId }
+            val localListed = listed.any { it.id == localPlayerId }
             fun parentOf(player: Player): PlayerData.ParentBind? =
                 (player.activeGroup ?: player.syncedTo)
                     ?.let { parentId -> remotePlayers.firstOrNull { it.id == parentId } }
@@ -1884,11 +1945,9 @@ class MainDataSource(
                 if (parent != null) {
                     emptyList()
                 } else {
-                    candidates.mapNotNull {
-                    it.asChildBindFor(
-                        player,
-                    )
-                }
+                    candidates.mapNotNull { candidate ->
+                        candidate.asChildBindFor(player)?.takeIf { candidate.isListed || it.isBound }
+                    }
                 }
 
             val local = localData?.let { data ->

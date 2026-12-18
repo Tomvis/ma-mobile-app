@@ -108,8 +108,14 @@ enum class EventType {
     @SerialName("favorite_updated")
     FAVORITE_UPDATED,
 
+    @SerialName("bookmarks_updated")
+    BOOKMARKS_UPDATED,
+
     @SerialName("providers_updated")
     PROVIDERS_UPDATED,
+
+    @SerialName("community_catalog_updated")
+    COMMUNITY_CATALOG_UPDATED,
 
     @SerialName("provider_event")
     PROVIDER_EVENT,

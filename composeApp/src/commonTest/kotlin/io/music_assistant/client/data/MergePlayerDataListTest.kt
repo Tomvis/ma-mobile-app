@@ -5,6 +5,7 @@ import io.music_assistant.client.data.model.client.Player
 import io.music_assistant.client.data.model.client.PlayerData
 import io.music_assistant.client.data.model.client.PlayerDataFixtures.player
 import io.music_assistant.client.data.model.client.PlayerDataFixtures.playerData
+import io.music_assistant.client.data.model.client.PlayerType
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFalse
@@ -13,8 +14,9 @@ import kotlin.test.assertTrue
 
 /**
  * [MainDataSource.mergePlayerDataList]: the local player comes from the adapter whether or not
- * the server lists it and carries its sync parent. It takes part in grouping, as a child
- * candidate and as a leader, only while the server lists it, like in the web frontend.
+ * the server lists it and carries its sync parent. It is a child candidate and a leader only
+ * while the server lists it. A hidden player shows only as a member of the group it is in. A
+ * player that does not play audio is in no list, and it is a child candidate.
  */
 class MergePlayerDataListTest {
     private val leader = player(id = "leader", name = "Kitchen").copy(
@@ -42,28 +44,21 @@ class MergePlayerDataListTest {
     }
 
     @Test
-    fun `the leader offers the listed local player as a bound child and not a hidden one`() {
-        val hidden = mergePlayerDataList(
-            localPlayerId = LOCAL_ID,
-            serverPlayers = listOf(leader),
-            sortedIds = null,
-            queues = emptyList(),
-            localData = localMember,
-            oldPlayers = emptyList(),
-        )
-        val listed = mergePlayerDataList(
-            localPlayerId = LOCAL_ID,
-            serverPlayers = listOf(leader, localMember.player),
-            sortedIds = null,
-            queues = emptyList(),
-            localData = localMember,
-            oldPlayers = emptyList(),
-        )
+    fun `the leader shows the local member as a bound child whether it is listed or hidden`() {
+        listOf(localMember.player, localMember.player.copy(isListed = false)).forEach { serverCopy ->
+            val list = mergePlayerDataList(
+                localPlayerId = LOCAL_ID,
+                serverPlayers = listOf(leader, serverCopy),
+                sortedIds = null,
+                queues = emptyList(),
+                localData = localMember,
+                oldPlayers = emptyList(),
+            )
 
-        assertTrue(hidden.single { it.playerId == "leader" }.childrenBinds.isEmpty())
-        val child = listed.single { it.playerId == "leader" }.childrenBinds.single()
-        assertEquals(LOCAL_ID, child.id)
-        assertTrue(child.isBound)
+            val child = list.single { it.playerId == "leader" }.childrenBinds.single()
+            assertEquals(LOCAL_ID, child.id)
+            assertTrue(child.isBound)
+        }
     }
 
     @Test
@@ -74,7 +69,7 @@ class MergePlayerDataListTest {
         val other = player(id = "office", name = "Office")
         val hidden = mergePlayerDataList(
             localPlayerId = LOCAL_ID,
-            serverPlayers = listOf(other),
+            serverPlayers = listOf(other, alone.player.copy(isListed = false)),
             sortedIds = null,
             queues = emptyList(),
             localData = alone,
@@ -125,6 +120,45 @@ class MergePlayerDataListTest {
 
         assertNull(list.first().parentBind)
         assertTrue(list.single { it.playerId == "office" }.childrenBinds.isEmpty())
+    }
+
+    @Test
+    fun `a hidden player is in no list and shows only as a member of a group`() {
+        val hiddenMember = player(id = "sub", name = "Sub").copy(isListed = false)
+        val hiddenOther = player(id = "patio", name = "Patio").copy(isListed = false)
+        val list = mergePlayerDataList(
+            localPlayerId = LOCAL_ID,
+            serverPlayers = listOf(leader.copy(groupMembers = setOf("leader", "sub")), hiddenMember, hiddenOther),
+            sortedIds = null,
+            queues = emptyList(),
+            localData = null,
+            oldPlayers = emptyList(),
+        )
+
+        assertEquals(listOf("leader"), list.map { it.playerId })
+        val child = list.single().childrenBinds.single()
+        assertEquals("sub", child.id)
+        assertTrue(child.isBound)
+    }
+
+    @Test
+    fun `a player that does not play audio is in no list and joins a group like a speaker`() {
+        val lamp = player(id = "lamp", name = "Lamp", playerType = PlayerType.LIGHT)
+        val screen = player(id = "screen", name = "Screen", playerType = PlayerType.DISPLAY)
+        val list = mergePlayerDataList(
+            localPlayerId = LOCAL_ID,
+            serverPlayers = listOf(leader.copy(groupMembers = setOf("leader", "lamp")), lamp, screen),
+            sortedIds = null,
+            queues = emptyList(),
+            localData = null,
+            oldPlayers = emptyList(),
+        )
+
+        assertEquals(listOf("leader"), list.map { it.playerId })
+        assertEquals(
+            mapOf("lamp" to true, "screen" to false),
+            list.single().childrenBinds.associate { it.id to it.isBound },
+        )
     }
 
     @Test

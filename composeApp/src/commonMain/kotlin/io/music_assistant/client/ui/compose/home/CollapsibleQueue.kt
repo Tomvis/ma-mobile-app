@@ -30,6 +30,7 @@ import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.VerticalAlignBottom
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.DropdownMenu
@@ -64,16 +65,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import compose.icons.TablerIcons
 import compose.icons.tablericons.GripVertical
+import io.music_assistant.client.data.model.client.Bookmark
 import io.music_assistant.client.data.model.client.Chapter
+import io.music_assistant.client.data.model.client.ChapterListRow
 import io.music_assistant.client.data.model.client.ImageType
 import io.music_assistant.client.data.model.client.Queue
 import io.music_assistant.client.data.model.client.QueueWindow
 import io.music_assistant.client.data.model.client.activeItemId
+import io.music_assistant.client.data.model.client.autoplayState
+import io.music_assistant.client.data.model.client.chapterListRows
+import io.music_assistant.client.data.model.client.chaptersFitBookmarks
 import io.music_assistant.client.data.model.client.items.AppMediaItem
-import io.music_assistant.client.data.model.client.items.Audiobook
+import io.music_assistant.client.data.model.client.items.PlayableItem
 import io.music_assistant.client.data.model.client.items.Track
 import io.music_assistant.client.data.model.client.items.image
+import io.music_assistant.client.data.model.client.navigationChapters
 import io.music_assistant.client.imageloader.rememberArtworkRequest
+import io.music_assistant.client.ui.compose.common.BookmarkRow
 import io.music_assistant.client.ui.compose.common.DataState
 import io.music_assistant.client.ui.compose.common.MenuItem
 import io.music_assistant.client.ui.compose.common.NoOverscroll
@@ -86,6 +94,7 @@ import io.music_assistant.client.ui.compose.common.items.rememberShareLinkLaunch
 import io.music_assistant.client.ui.compose.common.items.shareLinkMenuOption
 import io.music_assistant.client.ui.compose.common.painters.rememberPlaceholderPainter
 import io.music_assistant.client.ui.contentColorByLuminance
+import io.music_assistant.client.ui.utils.menuHeightBound
 import io.music_assistant.client.utils.conditional
 import io.music_assistant.client.utils.formatDuration
 import kotlinx.coroutines.flow.Flow
@@ -104,6 +113,7 @@ import musicassistantclient.composeapp.generated.resources.queue_error
 import musicassistantclient.composeapp.generated.resources.queue_label
 import musicassistantclient.composeapp.generated.resources.queue_label_with_position
 import musicassistantclient.composeapp.generated.resources.queue_loading
+import musicassistantclient.composeapp.generated.resources.queue_move_to_end
 import musicassistantclient.composeapp.generated.resources.queue_no_items
 import org.jetbrains.compose.resources.stringResource
 import sh.calvin.reorderable.ReorderableItem
@@ -115,6 +125,9 @@ import kotlin.time.DurationUnit
  * [owner] is the list, so two lists of one queue do not end each other's window.
  */
 typealias OnQueueViewport = (owner: Any, window: QueueWindow?) -> Unit
+
+/** The Autoplay items are dimmed a little, so the user's own items stand out. */
+private const val AUTOPLAY_ITEM_ALPHA = 0.8f
 
 /** The rows outside the viewport that the list keeps loaded, on each side. */
 private const val VIEWPORT_OVERSCAN = 10
@@ -135,8 +148,14 @@ fun CollapsibleQueue(
     /** Replaces this queue with an endless mix seeded by the item, like the item menus elsewhere. */
     onStartEndlessMix: ((AppMediaItem) -> Unit)? = null,
     onChapterClick: (Chapter) -> Unit = {},
+    /** The bookmarks of the copy that plays; null shows none. */
+    bookmarks: QueueBookmarks? = null,
     livePositionFlow: Flow<Double>? = null,
     onViewport: OnQueueViewport = { _, _ -> },
+    /** The server masks Autoplay while repeat is on (see `AutoplayState.REPEAT_LOCKED`). */
+    repeatLocksAutoplay: Boolean = false,
+    /** Opens a container of the "Playing from" bar. */
+    onOpenItem: (AppMediaItem) -> Unit = {},
 ) {
     Column(
         modifier = modifier
@@ -193,8 +212,11 @@ fun CollapsibleQueue(
                 onAddToPlaylist = onAddToPlaylist,
                 onStartEndlessMix = onStartEndlessMix,
                 onChapterClick = onChapterClick,
+                bookmarks = bookmarks,
                 livePositionFlow = livePositionFlow,
                 onViewport = onViewport,
+                repeatLocksAutoplay = repeatLocksAutoplay,
+                onOpenItem = onOpenItem,
             )
         }
     }
@@ -214,8 +236,14 @@ fun Queue(
     /** Replaces this queue with an endless mix seeded by the item, like the item menus elsewhere. */
     onStartEndlessMix: ((AppMediaItem) -> Unit)? = null,
     onChapterClick: (Chapter) -> Unit = {},
+    /** The bookmarks of the copy that plays; null shows none. */
+    bookmarks: QueueBookmarks? = null,
     livePositionFlow: Flow<Double>? = null,
     onViewport: OnQueueViewport = { _, _ -> },
+    /** The server masks Autoplay while repeat is on (see `AutoplayState.REPEAT_LOCKED`). */
+    repeatLocksAutoplay: Boolean = false,
+    /** Opens a container of the "Playing from" bar. */
+    onOpenItem: (AppMediaItem) -> Unit = {},
 ) {
     Box(
         modifier = modifier,
@@ -271,12 +299,19 @@ fun Queue(
                     val currentIndex = info.currentIndex?.takeUnless { ended }?.takeIf { it in 0..<items.itemCount }
                     val playedBefore = if (ended) items.itemCount else currentIndex ?: -1
                     val currentChapters = remember(currentIndex, info.currentItem) {
-                        (info.currentItem?.track as? Audiobook)?.chapters.orEmpty().takeIf { currentIndex != null }.orEmpty()
+                        (info.currentItem?.track as? PlayableItem)?.navigationChapters().orEmpty().takeIf { currentIndex != null }.orEmpty()
                     }
-                    // Rows by queue index, so a page that comes in does not move the rows around it.
-                    val layout = remember(items.itemCount, currentIndex, currentChapters.size) {
-                        QueueRowLayout(items.itemCount, currentIndex, currentChapters.size)
+                    val currentBookmarks = bookmarks?.bookmarks.orEmpty().takeIf { currentIndex != null }.orEmpty()
+                    // The chapters of the current item, each followed by the bookmarks inside it.
+                    val nestedRows = remember(currentChapters, currentBookmarks, info.currentItem) {
+                        chapterListRows(
+                            chapters = currentChapters,
+                            bookmarks = currentBookmarks,
+                            chaptersFit = (info.currentItem?.track as? AppMediaItem)?.chaptersFitBookmarks ?: true,
+                        )
                     }
+                    val sectionIndex = info.sectionIndex
+                    val isEndlessMix = info.isDynamicPlaylist
                     // Drag origin/destination in real queue-index space, tracked from
                     // the reorder lambda's live reads. Never captured from a row's
                     // composition (which goes stale after the server echo resets the
@@ -294,6 +329,36 @@ fun Queue(
                     val optimistic = remember(items, dragStartIndex, dragEndIndex, droppedMove) {
                         val move = dragStartIndex?.let { from -> dragEndIndex?.let { to -> from to to } } ?: droppedMove
                         move?.let { (from, to) -> items.moved(from, to) } ?: items
+                    }
+                    val autoplayStart = remember(optimistic, sectionIndex, isEndlessMix) {
+                        if (isEndlessMix) optimistic.itemCount else optimistic.autoplaySectionStart(sectionIndex)
+                    }
+                    val endNote = queueEndNote(
+                        state = info.autoplayState(repeatLocksAutoplay),
+                        playsLiveStream = info.playsLiveStream,
+                        hasAutoplayItems = autoplayStart < optimistic.itemCount,
+                    )
+                    // Rows by queue index, so a page that comes in does not move the rows around it.
+                    val layout =
+                        remember(items.itemCount, currentIndex, nestedRows.size, autoplayStart, endNote != null) {
+                        QueueRowLayout(
+                            itemCount = items.itemCount,
+                            currentIndex = currentIndex,
+                            nestedCount = nestedRows.size,
+                            autoplayStart = autoplayStart.takeIf { it < items.itemCount },
+                            hasEndNote = endNote != null,
+                        )
+                    }
+                    val playingFrom = remember(optimistic, info, sectionIndex, autoplayStart) {
+                        if (isEndlessMix) {
+                            info.sources
+                        } else {
+                            optimistic.playingFrom(
+                                current = info.currentItem?.origin?.takeUnless { ended },
+                                sectionIndex = sectionIndex,
+                                autoplayStart = autoplayStart,
+                            )
+                        }
                     }
                     var menuItemId by remember(info.id) { mutableStateOf<String?>(null) }
                     val shareLink = rememberShareLinkLauncher()
@@ -339,6 +404,7 @@ fun Queue(
                             currentChapters.activeChapter(positionState?.value ?: fallbackPosition)
                         }
                     }
+                    val activeChapterIndex = currentChapters.indexOf(active)
 
                     val reorderableLazyListState =
                         rememberReorderableLazyListState(listState) { from, to ->
@@ -363,10 +429,12 @@ fun Queue(
                     // chapter playing now. The scroll itself (LaunchedEffect below) is
                     // intentionally NOT keyed on `active`, so crossing a chapter boundary
                     // mid-browse never yanks the user's scroll position.
-                    val autoScrollIndex = remember(layout, currentChapters, active) {
-                        val activeIdx = currentChapters.indexOf(active)
+                    val autoScrollIndex = remember(layout, nestedRows, active) {
+                        val activeIdx = nestedRows.indexOfFirst {
+                            it is ChapterListRow.ChapterRow && it.chapter == active
+                        }
                         when {
-                            active != null && activeIdx >= 0 -> layout.chapterRow(activeIdx) ?: -1
+                            active != null && activeIdx >= 0 -> layout.nestedRow(activeIdx) ?: -1
                             currentIndex != null -> layout.rowOf(currentIndex)
                             else -> -1
                         }
@@ -407,6 +475,9 @@ fun Queue(
                                 textAlign = TextAlign.Center,
                             )
                         }
+                        if (playingFrom.isNotEmpty()) {
+                            QueuePlayingFromBar(isEndlessMix = isEndlessMix, items = playingFrom, onOpen = onOpenItem)
+                        }
                         LazyColumn(
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -419,7 +490,9 @@ fun Queue(
                             // A row that is not loaded is keyed by its slot, so the key changes
                             // once when its page comes in and never while it scrolls.
                             fun keyOf(row: QueueRowLayout.Row): String = when (row) {
-                                is QueueRowLayout.Row.Chapter -> "chapter:$currentItemId:${row.chapterIndex}"
+                                is QueueRowLayout.Row.Nested -> "nested:$currentItemId:${nestedRows[row.index].key}"
+                                QueueRowLayout.Row.AutoplayLabel -> "autoplay-label"
+                                QueueRowLayout.Row.EndNote -> "end-note"
                                 is QueueRowLayout.Row.Item ->
                                     optimistic[row.queueIndex]?.let { "queue:${it.id}" } ?: "slot:${row.queueIndex}"
                             }
@@ -428,13 +501,41 @@ fun Queue(
                                 key = { keyOf(layout.rowAt(it)) },
                             ) { rowIndex ->
                                 val row = layout.rowAt(rowIndex)
-                                if (row is QueueRowLayout.Row.Chapter) {
-                                    val chapter = currentChapters[row.chapterIndex]
-                                    QueueChapterRow(
-                                        chapter = chapter,
-                                        isActive = chapter == active,
-                                        onClick = { onChapterClick(chapter) },
-                                    )
+                                when (row) {
+                                    QueueRowLayout.Row.AutoplayLabel -> {
+                                        QueueAutoplayLabelRow()
+                                        return@items
+                                    }
+                                    QueueRowLayout.Row.EndNote -> {
+                                        endNote?.let { QueueEndNoteRow(it) }
+                                        return@items
+                                    }
+                                    else -> Unit
+                                }
+                                if (row is QueueRowLayout.Row.Nested) {
+                                    when (val nested = nestedRows[row.index]) {
+                                        is ChapterListRow.ChapterRow -> QueueChapterRow(
+                                            chapter = nested.chapter,
+                                            isActive = nested.chapter == active,
+                                            isPlayed = activeChapterIndex >= 0 &&
+                                                nested.index < activeChapterIndex,
+                                            onClick = { onChapterClick(nested.chapter) },
+                                        )
+
+                                        is ChapterListRow.BookmarkRow -> bookmarks?.let { actions ->
+                                            BookmarkRow(
+                                                bookmark = nested.bookmark,
+                                                enabled = true,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                onClick = { actions.onClick(nested.bookmark) },
+                                                onRename = { actions.onRename(nested.bookmark) },
+                                                onDelete = { actions.onDelete(nested.bookmark) },
+                                                modifier = Modifier
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .padding(start = 72.dp),
+                                            )
+                                        }
+                                    }
                                     return@items
                                 }
                                 val queueIndex = (row as QueueRowLayout.Row.Item).queueIndex
@@ -465,6 +566,7 @@ fun Queue(
                                                     when {
                                                         !isPlayable -> DISABLED_ITEM_ALPHA  // Gray out unplayable items
                                                         isPlayed -> 0.5f
+                                                        item.addedByAutoplay && !isCurrent -> AUTOPLAY_ITEM_ALPHA
                                                         else -> 1f
                                                     },
                                                 )
@@ -590,7 +692,7 @@ fun Queue(
 
                                         // Long-click menu
                                         DropdownMenu(
-                                            modifier = Modifier.queueMenuHeight(),
+                                            modifier = Modifier.menuHeightBound(),
                                             expanded = menuItemId == item.id,
                                             onDismissRequest = { menuItemId = null },
                                         ) {
@@ -632,6 +734,21 @@ fun Queue(
                                                         },
                                                     )
                                                 }
+                                                if (!isCurrent) {
+                                                    DropdownMenuItem(
+                                                        text = { Text(stringResource(Res.string.queue_move_to_end)) },
+                                                        leadingIcon = {
+                                                            Icon(
+                                                                imageVector = Icons.Default.VerticalAlignBottom,
+                                                                contentDescription = null,
+                                                            )
+                                                        },
+                                                        onClick = {
+                                                            queueAction(QueueAction.MoveToEnd(info.id, item.id))
+                                                            menuItemId = null
+                                                        },
+                                                    )
+                                                }
                                                 DropdownMenuItem(
                                                     text = { Text(stringResource(Res.string.common_delete)) },
                                                     leadingIcon = {
@@ -664,6 +781,17 @@ fun Queue(
 }
 
 /**
+ * The bookmarks of the copy that plays, with their actions. The queue shows them among the chapter
+ * rows of the current item; a tap seeks.
+ */
+class QueueBookmarks(
+    val bookmarks: List<Bookmark>,
+    val onClick: (Bookmark) -> Unit,
+    val onRename: (Bookmark) -> Unit,
+    val onDelete: (Bookmark) -> Unit,
+)
+
+/**
  * Display-only chapter row nested under the current audiobook. Tap-to-seek only:
  * no image, drag handle, menu, or delete. Kept private to this file so it cannot
  * be mistaken for a real queue item elsewhere.
@@ -672,11 +800,13 @@ fun Queue(
 private fun QueueChapterRow(
     chapter: Chapter,
     isActive: Boolean,
+    isPlayed: Boolean,
     onClick: () -> Unit,
 ) {
     Row(
         modifier = Modifier
             .fillMaxWidth()
+            .alpha(if (isPlayed) 0.5f else 1f)
             .clip(RoundedCornerShape(8.dp))
             .clickable(onClick = onClick)
             .padding(start = 72.dp, end = 12.dp, top = 6.dp, bottom = 6.dp),
