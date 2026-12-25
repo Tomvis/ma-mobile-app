@@ -171,8 +171,8 @@ actual class PlatformFeature {
   It takes a player id, a player name, or `local` for the built-in player of the device. Without it, the link
   uses the selected player. `option` is optional and takes a queue option (`play`, `replace`, `next`, `add`,
   `replace_next`). The default is `replace` ("Play now"). `DeepLinkBus` ignores a link without a uri or with an
-  unknown option. `HomeScreenViewModel.playDeepLink` waits up to 10 s for the player, then selects it and sends
-  the request through `PlayDispatcher`. If the player does not come, the app shows a toast and plays nothing.
+  unknown option. `PlayLinkRunner` (`data/play/`) waits up to 10 s for the player, then selects it and sends
+  the request through `PlayDispatcher`. `HomeScreenViewModel.playDeepLink` and the iOS App Intents use it. If the player does not come, the app shows a toast and plays nothing.
   A server error shows the usual error toast. "Copy play link" (`copyPlayLinkMenuOption`) copies the link
   (`DeepLinkBus.playLink`). In the menu of the item page, the link has no player. In the menu of the expanded
   player, the link plays the current item on that player. It names the built-in player as `local`, because its
@@ -182,6 +182,17 @@ actual class PlatformFeature {
   add the apex domain to the manifest or the entitlements, because the check of that host fails. Before
   Android 12, one failed host makes all hosts of the intent filter fail. See `.claude/deep-links.md` for all
   link routes, the flow and the tests.
+- **App Intents (iOS)**: `iosApp/iosApp/AppIntents/` gives Shortcuts, Siri and Automations the actions Play
+  Media, Control Playback and Open Page, and three Siri phrases (`MusicAssistantShortcuts`). Play Media and
+  Control Playback are `AudioPlaybackIntent`s, so they run without opening the app. `AppIntentsHelper`
+  (`iosMain/di/`) is the Kotlin side. Each call sends `requestCommandRecovery` and waits up to 10 s for `isReadyForCommands`, because the
+  app can be in the background or not started. A stale player list stays listed, so without this wait a command
+  would report success while the server is out of reach. Then it finds the player with `PlayLinkRunner`, like a
+  deep link. Play Media
+  takes a media uri or a play link (`DeepLinkBus.parse`). Control Playback sends a `PlayerAction` through
+  `MainDataSource.playerAction` and does not change the selected player. Open Page opens the app and sends a
+  page link to `DeepLinkBus`. A shortcut keeps the built-in player as `local`. The intent ends when the
+  command is sent, because `PlayDispatcher` does not wait for the server. See `.claude/deep-links.md`.
 - **Favorites**: from server 2.11 (`sendsFavoriteUpdates`), a favorite belongs to one user. The server
   sends null `favorite` in every `media_item_*` event, and sends the state of the user in `favorite_updated`.
   That event has no item body, so `MediaItemRepository` fetches the item and emits
@@ -316,7 +327,10 @@ actual class PlatformFeature {
   answer as well, because a 2.10 server ignores the argument.
 - **Artist rows**: `ArtistDetailsViewModel` gives a singer the rows Top tracks, Albums, Singles & EPs,
   Appears on and two Discography rows, like the web frontend. Albums and Singles & EPs list the same sources: the
-  library first, then each provider instance. `FetchArtistItemsUseCase` fetches each source once, and
+  library first, then each provider instance. For a library artist, a provider instance must be in
+  the `providers` list of the user and have the `artist_albums` feature, like the web. The server
+  keeps the mappings of a music source that the user cannot see, and it refuses a listing on that
+  source. The All audiobooks row uses the same `providers` check without the feature. `FetchArtistItemsUseCase` fetches each source once, and
   `ArtistReleases` splits the answer on the client by `album_type`, so the split works on server 2.10.
   An `ItemList` keeps its `releases`, and `ItemList.select` applies them to "View all" too. When no
   top-tracks source answers for a library artist, Top tracks falls back to the artist's own tracks
@@ -561,9 +575,14 @@ actual class PlatformFeature {
 - **Player sources**: a player can play a source that is not its queue: a live input (Spotify Connect, AirPlay,
   the device audio source) or an input of the device (a TV input). `Player.sources` holds the `source_list` of
   the server, and `Player.activeSource` holds the id of the active source. The queue of the player is the entry
-  with the player id. `Player.externalSource` is the active entry if it is not the queue. A sync child names the
-  queue of its leader, which is not in its own list, so it has no external source. A uri that the server does
-  not list becomes a passive entry with no controls, so the player offers Stop only.
+  with the player id. `Player.externalSource` is the active entry if it is not the queue. `Player.activeSourceEntry`
+  is the listed entry of the active source, or of the queue if no source is active. A sync child names the queue of
+  its leader, which is not in its own list, so it has no external source. A uri that the server does not list
+  becomes a passive entry with no controls, so the player offers Stop only.
+
+  `PlayerData.canPauseContent` reads the flags of that entry too: a queue whose source reports
+  `can_play_pause = false` (a Web Broadcast station) offers Stop like the web app. A radio stream stays Stop
+  even when its queue reports that it can pause.
 
   A player on an external source has no queue. `mergePlayerDataList` gives it no queue, also not the queue of
   before the source. The controls follow the flags of the source, like the web frontend. `transportState` and
@@ -720,7 +739,10 @@ actual class PlatformFeature {
   navigation entry (`rememberViewModelStoreNavEntryDecorator` in `TopLevelNavRoot`), so a new
   session gets new ViewModels. The Main entry serves one origin (`Nav.Main.origin`): a reconnect
   that lands on another origin replaces the entry, because the same address can answer as another
-  server. A seamless reconnect keeps the screen and the ViewModels.
+  server. A seamless reconnect keeps the screen and the ViewModels. The first manual sign-in of
+  a server while the Sendspin player is off pushes `Nav.Settings(sendspinOnboarding = true)` above
+  `Nav.Main`, so the local player settings open first; the server is then marked as seen, so this
+  happens only once per server (see `.claude/settings-screen.md`).
 - **Known servers**: the app keeps one token for each server and user (`SettingsRepository.getToken`),
   and the users of each server (`knownUsers`). A logout keeps the token, so the user can sign in
   again from the Known servers list with one tap. `ServerSwitcher` (`connection/`) ends the session,

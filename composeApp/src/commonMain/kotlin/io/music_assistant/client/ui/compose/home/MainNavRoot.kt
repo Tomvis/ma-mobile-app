@@ -11,6 +11,7 @@ import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.pager.rememberPagerState
@@ -249,24 +250,25 @@ fun MainNavigationRoot(
             ?.dataConnectionState is DataConnectionState.Authenticated
         if (!authenticated) return@LaunchedEffect
         when (dest) {
+            // A page link collapses the expanded player, which would otherwise cover the page.
             DeepLinkDestination.Home -> {
+                playerExpanded = false
                 multiBackStack.currentBackStack = 0
                 multiBackStack.resetCurrentBackStack()
             }
 
             is DeepLinkDestination.Library -> {
+                playerExpanded = false
                 multiBackStack.currentBackStack = 0
                 multiBackStack.resetCurrentBackStack()
                 // /library/<category> → push the category list; bare /library → show the sidebar,
                 // which holds the library categories.
                 dest.mediaType?.let { multiBackStack.add(MainNav.LibraryList(it)) }
-                    ?: run {
-                        playerExpanded = false
-                        if (!isWide) drawerState.open()
-                    }
+                    ?: run { if (!isWide) drawerState.open() }
             }
 
             DeepLinkDestination.Search -> {
+                playerExpanded = false
                 multiBackStack.currentBackStack = 1
                 multiBackStack.resetCurrentBackStack()
             }
@@ -508,7 +510,10 @@ fun MainNavigationRoot(
             onEdited = libraryCategoriesViewModel::onSidebarEdited,
             content = { scaffoldContentPadding, drawerOpen ->
                 FloatingBarLayout(
-                    modifier = Modifier.padding(scaffoldContentPadding),
+                    // The bar layout pads past the system navigation bar, so the floating bar adds no inset there.
+                    modifier = Modifier
+                        .padding(scaffoldContentPadding)
+                        .consumeWindowInsets(scaffoldContentPadding),
                     floatingBar = {
                         // The bar is bottom-anchored, so shrinking towards its top slides it down
                         // while the content padding follows the animated height.

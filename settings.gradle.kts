@@ -48,3 +48,8 @@ include(":wearApp")
 // The watch MA client data layer (session, repository, DTOs, models), shared by :wearApp.
 // A separate module so the data layer carries no Compose or Android UI and is host-tested.
 include(":watchShared")
+
+// The Music Assistant client layer (session, requests, server DTOs), extracted from
+// :composeApp. UI-, Compose- and Koin-free, so the phone app and the watch can share one
+// implementation of the protocol instead of maintaining two.
+include(":client")

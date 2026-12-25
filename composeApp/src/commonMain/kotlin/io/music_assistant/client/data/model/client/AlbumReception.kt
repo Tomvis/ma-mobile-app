@@ -3,42 +3,8 @@ package io.music_assistant.client.data.model.client
 import io.music_assistant.client.utils.formatDecimal
 import kotlin.math.round
 
-/**
- * DR verdict band. [filterToken] is the server's `dr_buckets` filter token; it is spelled
- * out literally rather than derived from the entry name so a Kotlin rename cannot silently
- * change the wire value.
- */
-enum class DrQuality(val filterToken: String) {
-    EXCELLENT("excellent"),
-    GOOD("good"),
-    FAIR("fair"),
-    POOR("poor"),
-}
-
 enum class DrSource { MEASURED, AMG }
 
-// Normalized accolade categories (TAG_SCHEMA_VERSION 3.2.0+). Dated awards (AOTY /
-// RECORD_OF_THE_MONTH / HONORABLE_MENTION) inline their date in the display string;
-// the rest are exact review-column / honor strings. UNKNOWN carries through anything
-// we don't model. AOTM is gone — it was always the same concept as RECORD_OF_THE_MONTH.
-// Declaration order IS display priority: sortAccolades and legacyAccolades both derive
-// their ordering from `ordinal`, so keep UNKNOWN last (sorts after everything else).
-// [filterToken] is the server's `*_accolades` filter token, spelled out literally rather
-// than derived from the entry name so a Kotlin rename cannot silently change the wire
-// value. REVIEW and UNKNOWN are never offered as filters, but carry a token for totality.
-enum class AccoladeKind(val filterToken: String) {
-    AOTY("aoty"),
-    RECORD_OF_THE_MONTH("record_of_the_month"),
-    HONORABLE_MENTION("honorable_mention"),
-    SCORE_REVISED("score_revised"),
-    LIT("lit"),
-    RFU("rfu"),
-    TYMHM("tymhm"),
-    SITF("sitf"),
-    YMIO("ymio"),
-    REVIEW("review"),
-    UNKNOWN("unknown"),
-}
 enum class AuthorRole { CANONICAL, SECONDARY, LIST_PICK }
 
 /**

@@ -5,6 +5,7 @@
 | Module | Content |
 |--------|---------|
 | `composeApp` | Shared app code (Compose Multiplatform) |
+| `client` | Headless MA client core: API/session/transport, WebRTC, server DTOs and wire enums. Pure KMP, no Compose/Koin; shared by the phone app and the watch apps. Run its tests with `./gradlew :client:testAndroidHostTest`. |
 | `androidApp` | Android application: `MainActivity`, media services, Android Auto (`auto/`, `services/`) |
 | `iosApp` | Xcode project: SwiftUI host, CarPlay, Siri, Now Playing, native audio output |
 | `shared-icons` | Icon sets |
@@ -101,6 +102,7 @@ iosApp/iosApp/
 │   ├── CarPlayInterfaceControllerNavigationDriver.swift
 │   ├── CarPlayContentManager.swift                    # Data fetching, AppMediaItem → CPListItem
 │   └── SiriIntentHandler.swift                        # Siri media intents
+├── AppIntents/                                        # Shortcuts and Siri actions (AppIntentsHelper bridge)
 ├── CarPlay.entitlements, NoCarPlay.entitlements       # carplay-audio, Siri, associated domains
 ├── iOSApp.swift                                       # App entry, AppDelegate, deep links
 ├── ContentView.swift                                  # Compose host, DeviceChrome probe

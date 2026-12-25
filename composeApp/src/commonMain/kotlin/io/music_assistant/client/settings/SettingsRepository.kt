@@ -2,6 +2,7 @@ package io.music_assistant.client.settings
 
 import com.russhwolf.settings.Settings
 import io.music_assistant.client.api.ConnectionInfo
+import io.music_assistant.client.api.SessionSettings
 import io.music_assistant.client.data.model.client.GenreEmptyFilter
 import io.music_assistant.client.data.model.client.ItemKind
 import io.music_assistant.client.data.model.client.LibraryFilters
@@ -25,7 +26,7 @@ import kotlin.uuid.Uuid
 class SettingsRepository(
     private val settings: Settings,
     private val secrets: Settings,
-) {
+) : SessionSettings {
     /**
      * Move secrets out of the general store into [secrets].
      *
@@ -116,7 +117,7 @@ class SettingsRepository(
             }
         },
     )
-    val connectionInfo = _connectionInfo.asStateFlow()
+    override val connectionInfo = _connectionInfo.asStateFlow()
 
     fun updateConnectionInfo(connectionInfo: ConnectionInfo?) {
         if (connectionInfo != this._connectionInfo.value) {
@@ -155,6 +156,8 @@ class SettingsRepository(
         _knownUsers.value[serverId].orEmpty()
             .firstNotNullOfOrNull { user -> getToken(serverId, user.userId)?.let { SavedLogin(user.userId, it) } }
             ?: getTokenForServer(serverId)?.let { SavedLogin(null, it) }
+
+    override fun savedTokenForServer(serverId: String): String? = savedLogin(serverId)?.token
 
     private fun writeSecret(key: String, value: String?) {
         if (value.isNullOrBlank()) secrets.remove(key) else secrets.putString(key, value)
@@ -227,6 +230,7 @@ class SettingsRepository(
         val updated = _connectionHistory.value.filter { it.serverId != serverId }
         secrets.putString("connection_history", myJson.encodeToString(updated))
         _connectionHistory.update { updated }
+        settings.remove("${SENDSPIN_ONBOARDING_SEEN_KEY}_$serverId")
     }
 
     private fun updateKnownUsers(serverId: String, change: (List<KnownUser>) -> List<KnownUser>) {
@@ -238,7 +242,7 @@ class SettingsRepository(
     }
 
     @OptIn(ExperimentalUuidApi::class)
-    val deviceName = MutableStateFlow(
+    override val deviceName = MutableStateFlow(
         settings.getStringOrNull("deviceName")
             ?: run {
                 val name = "KMP app ${Uuid.random()}"
@@ -712,7 +716,7 @@ class SettingsRepository(
     private val _clientCertificateAlias = MutableStateFlow(
         secrets.getStringOrNull(CLIENT_CERTIFICATE_ALIAS_KEY),
     )
-    val clientCertificateAlias = _clientCertificateAlias.asStateFlow()
+    override val clientCertificateAlias = _clientCertificateAlias.asStateFlow()
 
     fun setClientCertificateAlias(alias: String?) {
         alias?.let { secrets.putString(CLIENT_CERTIFICATE_ALIAS_KEY, it) }
@@ -737,7 +741,7 @@ class SettingsRepository(
         secrets.getStringOrNull("last_connection_mode"),
     )
 
-    fun setLastConnectionMode(mode: String) {
+    override fun setLastConnectionMode(mode: String) {
         secrets.putString("last_connection_mode", mode)
         _lastConnectionMode.update { mode }
     }
@@ -755,9 +759,22 @@ class SettingsRepository(
         settings.putString("${LAST_SELECTED_PLAYER_KEY}_$serverId", id)
     }
 
+    /**
+     * Whether the first sign-in on this server already offered the Sendspin player settings.
+     * Kept per server, because the local player is off by default on a new device and only
+     * the first setup of a server should point at it. A logout and another manual sign-in
+     * must not show it again while the player stays off.
+     */
+    fun sendspinOnboardingSeen(serverId: String): Boolean =
+        settings.getBoolean("${SENDSPIN_ONBOARDING_SEEN_KEY}_$serverId", false)
+
+    fun markSendspinOnboardingSeen(serverId: String) {
+        settings.putBoolean("${SENDSPIN_ONBOARDING_SEEN_KEY}_$serverId", true)
+    }
+
     // Connection history (most-recent-first, max 10 entries)
     private val _connectionHistory = MutableStateFlow(loadConnectionHistory())
-    val connectionHistory = _connectionHistory.asStateFlow()
+    override val connectionHistory = _connectionHistory.asStateFlow()
 
     private fun loadConnectionHistory(): List<ConnectionHistoryEntry> {
         val json = secrets.getStringOrNull("connection_history")
@@ -786,7 +803,7 @@ class SettingsRepository(
         }
     }
 
-    fun addOrUpdateHistoryEntry(entry: ConnectionHistoryEntry) {
+    override fun addOrUpdateHistoryEntry(entry: ConnectionHistoryEntry) {
         val updated = _connectionHistory.value
             .filter {
                 // Replace the same server at the same address, and absorb any entry that
@@ -974,6 +991,7 @@ class SettingsRepository(
         private const val SERVER_ID_PREFIX = "id_"
         private const val KNOWN_USERS_KEY = "known_users"
         private const val LAST_SELECTED_PLAYER_KEY = "last_selected_player_id"
+        private const val SENDSPIN_ONBOARDING_SEEN_KEY = "sendspin_onboarding_seen"
         private const val CLIENT_CERTIFICATE_ALIAS_KEY = "client_certificate_alias"
         private const val SERIES_GROUPING_KEY = "library_series_grouping"
         private const val PODCAST_EPISODES_PLAYED_FILTER_KEY = "podcast_episodes_played_filter"

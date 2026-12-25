@@ -26,6 +26,7 @@ import io.music_assistant.client.data.factory.PlayerFactory
 import io.music_assistant.client.data.factory.QueueFactory
 import io.music_assistant.client.data.model.server.sendspinSourceInstanceId
 import io.music_assistant.client.data.play.PlayDispatcher
+import io.music_assistant.client.data.play.PlayLinkRunner
 import io.music_assistant.client.data.repository.AiRadioRepository
 import io.music_assistant.client.data.repository.BookmarkRepository
 import io.music_assistant.client.data.repository.ItemRefresher
@@ -105,7 +106,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
-import org.koin.core.module.dsl.bind
 import org.koin.core.module.dsl.singleOf
 import org.koin.core.module.dsl.viewModelOf
 import org.koin.core.qualifier.named
@@ -120,7 +120,16 @@ import org.koin.dsl.module
 const val SECRETS = "secrets"
 
 fun sharedModule(
-    serviceClientConstructor: (SettingsRepository, ErrorMessageBus) -> ServiceClient = ::KtorServiceClient,
+    serviceClientConstructor: Scope.(SettingsRepository, ErrorMessageBus) -> ServiceClient = { settings, errorBus ->
+        KtorServiceClient(
+            settings = settings,
+            errorBus = errorBus,
+            httpClientFactory = get(),
+            webrtcHttpClient = get(named("webrtcHttpClient")),
+            networkAvailable = get<NetworkMonitor>().isAvailable,
+            webRtcClient = get(),
+        )
+    },
 ) =
     module {
         // The general store stays unqualified so that any consumer resolving
@@ -154,7 +163,7 @@ fun sharedModule(
                 now = { currentTimeMillis() },
             )
         }
-        singleOf(serviceClientConstructor) { bind<ServiceClient>() }
+        single<ServiceClient> { serviceClientConstructor(get(), get()) }
         singleOf(::LogSharer)
         singleOf(::PlaylistTransfer)
         single(createdAtStart = true) {
@@ -250,6 +259,15 @@ fun sharedModule(
                 apiClient = get(),
                 scope = CoroutineScope(SupervisorJob() + Dispatchers.Default),
                 beforeSend = get<LocalPlayerAdapter>()::prepareQueue,
+            )
+        }
+        single {                            // Play links of the deep links and the iOS App Intents
+            val dataSource = get<MainDataSource>()
+            PlayLinkRunner(
+                players = dataSource.playersData,
+                selectedPlayerId = dataSource.selectedPlayerId,
+                selectPlayer = dataSource::selectPlayer,
+                play = get<PlayDispatcher>()::play,
             )
         }
         single {                            // Device audio to a player; a share outlives the screen
@@ -377,7 +395,7 @@ fun sharedModule(
         factory { params -> ItemListViewModel(params[0], get(), get()) }
         factory { DspSettingsViewModel(get()) }
         factory { QueueDjViewModel(get(), get<MainDataSource>().aiRadioQueueDjAvailable) }
-        factory { HomeScreenViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
+        factory { HomeScreenViewModel(get(), get(), get(), get(), get(), get(), get(), get(), get(), get(), get()) }
         factory { SearchViewModel(get(), get(), get(), get(), get()) }
         factory { ProviderViewModel(get(), get()) }
     }
