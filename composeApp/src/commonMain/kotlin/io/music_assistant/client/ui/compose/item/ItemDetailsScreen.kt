@@ -226,8 +226,8 @@ fun ItemDetailsScreen(
         onListenLaterClick = actionsViewModel::onListenLaterClick,
         onMarkPlayed = actionsViewModel::onMarkPlayed,
         onMarkUnplayed = actionsViewModel::onMarkUnplayed,
-        onRemoveFromPlaylist = { id, positions ->
-            actionsViewModel.removeFromPlaylist(id, positions, itemDetailsViewModel::reload)
+        onRemoveFromPlaylist = { id, items ->
+            actionsViewModel.removeFromPlaylist(id, items, itemDetailsViewModel::reloadPlaylistTracks)
         },
         providerIconFetcher = providerViewModel.providerIconFetcher(),
         onPlayClick = itemDetailsViewModel::onPlayClick,
@@ -268,7 +268,7 @@ fun ItemDetails(
     onListenLaterClick: (AppMediaItem) -> Unit = {},
     onMarkPlayed: (AppMediaItem) -> Unit = {},
     onMarkUnplayed: (AppMediaItem) -> Unit = {},
-    onRemoveFromPlaylist: (String, List<Int>) -> Unit = { _, _ -> },
+    onRemoveFromPlaylist: (String, List<PlayableItem>) -> Unit = { _, _ -> },
     providerIconFetcher: ProviderIconFetcher = { _, _, _ -> },
     onPlayClick: (PlayMode) -> Unit = {},
     onChapterClick: (Chapter) -> Unit = {},
@@ -443,7 +443,7 @@ private fun ItemContent(
     bookmarkActions: BookmarkListActions,
     playlistActions: PlaylistActions,
     progressActions: ProgressActions?,
-    onRemoveFromPlaylist: (String, List<Int>) -> Unit,
+    onRemoveFromPlaylist: (String, List<PlayableItem>) -> Unit,
     libraryActions: LibraryActions,
     providerIconFetcher: ProviderIconFetcher,
     fetchColors: ExtractedColorsSource?,
@@ -478,6 +478,12 @@ private fun ItemContent(
     var showDescription by rememberSaveable { mutableStateOf(false) }
     val description = remember(item) { item.itemDescription() }
     val itemSelection = LocalItemSelection.current
+    // A playlist can change on the server while the user selects items by position.
+    LaunchedEffect(itemSelection, state.listedPlayableItems) {
+        if (item is Playlist) {
+            state.listedPlayableItems?.let { itemSelection?.retainListed(it.filterIsInstance<AppMediaItem>()) }
+        }
+    }
 
     // The screen holds the rows of an artist page, because their edit mode replaces the top bar.
     val artistDetailsViewModel = (item as? Artist)?.let { koinViewModel<ArtistDetailsViewModel> { parametersOf(it) } }
@@ -540,7 +546,7 @@ private fun ItemContent(
     val editablePlaylistId = (item as? Playlist)?.takeIf { it.isEditable }?.itemId
     val removeSelectedItems: (List<AppMediaItem>) -> Unit = { items ->
         editablePlaylistId?.let { id ->
-            onRemoveFromPlaylist(id, items.mapNotNull { (it as? PlayableItem)?.position })
+            onRemoveFromPlaylist(id, items.filterIsInstance<PlayableItem>())
         }
     }
 
@@ -811,7 +817,7 @@ private fun TabContent(
     bookmarkActions: BookmarkListActions,
     playlistActions: PlaylistActions,
     progressActions: ProgressActions?,
-    onRemoveFromPlaylist: (String, List<Int>) -> Unit,
+    onRemoveFromPlaylist: (String, List<PlayableItem>) -> Unit,
     libraryActions: LibraryActions,
     providerIconFetcher: ProviderIconFetcher,
     contentPadding: PaddingValues,
@@ -1172,7 +1178,7 @@ private fun PlayablesTabContent(
     onPlayChildClick: PlayHandler<AppMediaItem>,
     playlistActions: PlaylistActions,
     progressActions: ProgressActions?,
-    onRemoveFromPlaylist: (String, List<Int>) -> Unit,
+    onRemoveFromPlaylist: (String, List<PlayableItem>) -> Unit,
     libraryActions: LibraryActions,
     providerIconFetcher: ProviderIconFetcher,
     contentPadding: PaddingValues,
@@ -1189,7 +1195,7 @@ private fun PlayablesTabContent(
         // list can never target the wrong item.
         val onRemove = track.position
             ?.takeIf { canEditPlaylist }
-            ?.let { position -> { onRemoveFromPlaylist(parentItem.itemId, listOf(position)) } }
+            ?.let { { onRemoveFromPlaylist(parentItem.itemId, listOf(track)) } }
         when (track) {
             is Track -> TrackWithMenu(
                 item = track,

@@ -164,9 +164,9 @@ fun resolveHomeTheme(state: HomeThemeState): HomeEffective {
         ?: HomeEffective(HomeThemes.DEFAULT, HomeMode.Automatic, HomeSource.Default)
 }
 
-/** Light/dark forced by a home mode; null follows the system (upstream dropped its own setting, fcc2ed49). */
-fun HomeMode.darkOverride(): Boolean? = when (this) {
-    HomeMode.Automatic -> null
-    HomeMode.Light -> false
-    HomeMode.Dark -> true
+/** The home mode as upstream's theme setting; automatic follows the system. */
+fun HomeMode.themeSetting(): ThemeSetting = when (this) {
+    HomeMode.Automatic -> ThemeSetting.FollowSystem
+    HomeMode.Light -> ThemeSetting.Light
+    HomeMode.Dark -> ThemeSetting.Dark
 }

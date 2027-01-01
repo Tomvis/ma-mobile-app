@@ -1,6 +1,6 @@
 package io.music_assistant.client.data.model.client
 
-import io.music_assistant.client.utils.formatDecimal
+import io.music_assistant.client.ui.utils.formatDecimal
 import kotlin.math.round
 
 enum class DrSource { MEASURED, AMG }

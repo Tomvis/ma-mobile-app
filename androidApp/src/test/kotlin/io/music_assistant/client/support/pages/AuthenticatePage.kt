@@ -71,10 +71,9 @@ class AuthenticatePage(private val composeTestRule: ComposeTestRule) : Page {
         return this.assertOnPage()
     }
 
-    /** Open the [provider] tab and press its sign-in button. */
+    /** Press the sign-in button of the redirect [provider]. */
     fun signInWith(provider: String): AuthenticatePage {
-        composeTestRule.onNodeWithText(provider).assertIsDisplayed().performClick()
-        composeTestRule.onNodeWithText("Sign in with $provider").assertIsDisplayed().performClick()
+        composeTestRule.onNodeWithText("Sign in with $provider").performScrollTo().assertIsDisplayed().performClick()
         composeTestRule.waitForIdle()
         return this
     }

@@ -12,6 +12,7 @@ import io.music_assistant.client.data.model.client.SortField
 import io.music_assistant.client.data.model.client.SortOption
 import io.music_assistant.client.data.model.client.SubItemContext
 import io.music_assistant.client.ui.theme.AccentColor
+import io.music_assistant.client.ui.theme.ThemeSetting
 import io.music_assistant.client.utils.myJson
 import io.music_assistant.sendspin.api.AudioCodec
 import io.music_assistant.sendspin.api.SampleRateRange
@@ -90,6 +91,18 @@ class SettingsRepository(
     /** A write that the secrets store dropped leaves the value here, and the next start tries again. */
     private fun removeIfMoved(key: String) {
         if (secrets.hasKey(key)) settings.remove(key)
+    }
+
+    private val _theme = MutableStateFlow(
+        settings.getStringOrNull("theme").let { stored ->
+            ThemeSetting.entries.firstOrNull { it.name == stored } ?: ThemeSetting.FollowSystem
+        },
+    )
+    val theme = _theme.asStateFlow()
+
+    fun setTheme(theme: ThemeSetting) {
+        settings.putString("theme", theme.name)
+        _theme.update { theme }
     }
 
     private val _accentColor = MutableStateFlow(
@@ -231,6 +244,7 @@ class SettingsRepository(
         secrets.putString("connection_history", myJson.encodeToString(updated))
         _connectionHistory.update { updated }
         settings.remove("${SENDSPIN_ONBOARDING_SEEN_KEY}_$serverId")
+        setLocalOnlyAway(serverId, enabled = false)
     }
 
     private fun updateKnownUsers(serverId: String, change: (List<KnownUser>) -> List<KnownUser>) {
@@ -240,6 +254,13 @@ class SettingsRepository(
         secrets.putString(KNOWN_USERS_KEY, myJson.encodeToString(updated))
         _knownUsers.update { updated }
     }
+
+    /** The sign-in that waits for the browser, or null. It survives an app restart. */
+    var pendingSignIn: PendingSignIn?
+        get() = secrets.getStringOrNull(PENDING_SIGN_IN_KEY)
+            ?.let { runCatching { myJson.decodeFromString<PendingSignIn>(it) }.getOrNull() }
+        set(value) = value?.let { secrets.putString(PENDING_SIGN_IN_KEY, myJson.encodeToString(it)) }
+            ?: secrets.remove(PENDING_SIGN_IN_KEY)
 
     @OptIn(ExperimentalUuidApi::class)
     override val deviceName = MutableStateFlow(
@@ -262,8 +283,8 @@ class SettingsRepository(
     }
 
     /**
-     * True after a logout, and after a tap on a known user without a token, until a sign-in that
-     * the user starts. The saved sign-in waits while it is true, also after a restart.
+     * True after a logout, and after a tap on a known user without a token, until a sign-in
+     * completes. The saved sign-in waits while it is true, also after a restart.
      */
     var autoLoginBlocked: Boolean
         get() = settings.getBoolean("auto_login_blocked", false)
@@ -289,6 +310,24 @@ class SettingsRepository(
     fun setShowFilteredPlayers(show: Boolean) {
         settings.putBoolean("show_filtered_players", show)
         _showFilteredPlayers.update { show }
+    }
+
+    private val _localOnlyAwayServers = MutableStateFlow(
+        settings.getStringOrNull(LOCAL_ONLY_AWAY_SERVERS_KEY)
+            ?.let { runCatching { myJson.decodeFromString<Set<String>>(it) }.getOrNull() }
+            .orEmpty(),
+    )
+
+    /**
+     * The servers whose player lists hold the local player only while the user is away from home.
+     * One choice for each server, because not every server shows itself on its network.
+     */
+    val localOnlyAwayServers = _localOnlyAwayServers.asStateFlow()
+
+    fun setLocalOnlyAway(serverId: String, enabled: Boolean) {
+        val updated = _localOnlyAwayServers.value.let { if (enabled) it + serverId else it - serverId }
+        settings.putString(LOCAL_ONLY_AWAY_SERVERS_KEY, myJson.encodeToString(updated))
+        _localOnlyAwayServers.update { updated }
     }
 
     // The home layout of app versions before the server stored it (`discover.rows`), in the
@@ -990,7 +1029,9 @@ class SettingsRepository(
         private const val TOKEN_PREFIX = "token_"
         private const val SERVER_ID_PREFIX = "id_"
         private const val KNOWN_USERS_KEY = "known_users"
+        private const val PENDING_SIGN_IN_KEY = "pending_sign_in"
         private const val LAST_SELECTED_PLAYER_KEY = "last_selected_player_id"
+        private const val LOCAL_ONLY_AWAY_SERVERS_KEY = "local_only_away_servers"
         private const val SENDSPIN_ONBOARDING_SEEN_KEY = "sendspin_onboarding_seen"
         private const val CLIENT_CERTIFICATE_ALIAS_KEY = "client_certificate_alias"
         private const val SERIES_GROUPING_KEY = "library_series_grouping"

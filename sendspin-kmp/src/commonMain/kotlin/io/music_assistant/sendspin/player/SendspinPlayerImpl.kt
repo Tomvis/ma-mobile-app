@@ -7,6 +7,7 @@ import io.music_assistant.sendspin.api.AudioPhase
 import io.music_assistant.sendspin.api.ClockQuality
 import io.music_assistant.sendspin.api.Endpoint
 import io.music_assistant.sendspin.api.FailureCause
+import io.music_assistant.sendspin.api.FormatRejection
 import io.music_assistant.sendspin.api.LocalPlayerConfig
 import io.music_assistant.sendspin.api.PlayerEvent
 import io.music_assistant.sendspin.api.PlayerState
@@ -25,6 +26,7 @@ import io.music_assistant.sendspin.api.advertisedFormats
 import io.music_assistant.sendspin.api.bufferCapacityBytes
 import io.music_assistant.sendspin.audio.AudioEvent
 import io.music_assistant.sendspin.audio.AudioPipeline
+import io.music_assistant.sendspin.audio.Hold
 import io.music_assistant.sendspin.audio.StreamAction
 import io.music_assistant.sendspin.audio.StreamLifecycle
 import io.music_assistant.sendspin.audio.StreamPhase
@@ -33,6 +35,7 @@ import io.music_assistant.sendspin.clock.ClockSync
 import io.music_assistant.sendspin.connection.ConnectionState
 import io.music_assistant.sendspin.connection.ConnectionSupervisor
 import io.music_assistant.sendspin.identity.SendspinTrustStore
+import io.music_assistant.sendspin.noise.NoiseFraming
 import io.music_assistant.sendspin.noise.crypto.CryptographyKotlinNoiseCrypto
 import io.music_assistant.sendspin.noise.crypto.NoiseCrypto
 import io.music_assistant.sendspin.session.Activation
@@ -63,6 +66,7 @@ import io.music_assistant.sendspin.wire.StreamStartPlayer
 import io.music_assistant.sendspin.wire.VersionedRole
 import io.music_assistant.sendspin.wire.WireAudioFormat
 import io.music_assistant.sendspin.wire.WireCodec
+import io.music_assistant.sendspin.wire.formatRejection
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -126,11 +130,15 @@ internal class SendspinPlayerImpl(
     override val state: StateFlow<PlayerState> = _state
     override val events: Flow<PlayerEvent> = _events
 
-    private val held = MutableStateFlow(false)
+    private val hold = MutableStateFlow(Hold.Off)
     private val connectionChecks = MutableStateFlow(0)
 
     override fun hold(held: Boolean) {
-        this.held.value = held
+        hold.value = if (held) Hold.On else Hold.Off
+    }
+
+    override fun releaseHoldAtStreamEnd() {
+        hold.update { if (it == Hold.On) Hold.UntilStreamEnds else it }
     }
 
     override fun checkConnection() {
@@ -146,6 +154,7 @@ internal class SendspinPlayerImpl(
         val bufferSeconds: Int,
         val source: SourceConfig?,
         val volume: VolumeControl?,
+        val player: Boolean,
     ) {
         fun formats(supports: (AudioCodec) -> Boolean) = advertisedFormats(codecs, bitDepth, sampleRates, supports)
     }
@@ -164,6 +173,12 @@ internal class SendspinPlayerImpl(
             is Endpoint.WebRtc -> wire
             is Endpoint.Unsupported -> WireVersion.LEGACY_9
         }
+
+    /** This client has no source role on the 9.x wire, so without the player role it has no role at all. */
+    private fun LocalPlayerConfig.usableEndpoint(): Endpoint = when {
+        player || endpoint.wire.isSpec || endpoint is Endpoint.Unsupported -> endpoint
+        else -> Endpoint.Unsupported("the source role alone needs a spec wire")
+    }
 
     init {
         scope.launch {
@@ -217,7 +232,7 @@ internal class SendspinPlayerImpl(
                 pipeline.userDelayMicros = it.userDelayMs * 1_000L
             }
         }
-        launch { held.collect(pipeline::hold) }
+        launch { hold.collect(pipeline::hold) }
         launch { session.publishState() }
         launch { session.forwardAudioEvents() }
         launch { session.watchStarvation() }
@@ -225,7 +240,7 @@ internal class SendspinPlayerImpl(
             config.filterNotNull()
                 .map {
                     ConnectionKey(
-                        it.endpoint,
+                        it.usableEndpoint(),
                         it.deviceName,
                         it.codecPreference,
                         it.bitDepth,
@@ -234,12 +249,17 @@ internal class SendspinPlayerImpl(
                         // The 9.x wire has a different, older source role.
                         it.source.takeIf { _ -> it.endpoint.wire.isSpec },
                         it.volume,
+                        it.player,
                     )
                 }
                 .distinctUntilChanged()
                 .collectLatest { key ->
+                    if (!key.player) session.endPlayback()
                     pipeline.capacityBytes = key.capacityBytes()
                     session.volume = key.volume
+                    session.offersPlayer = key.player
+                    session.listedFormats = key.takeIf { it.player }
+                        ?.formats(deps.decoders::supports).orEmpty().map(WireAudioFormat::from)
                     session.source.value = key.source?.let { source ->
                         SourceStreamer(
                             source,
@@ -295,14 +315,27 @@ internal class SendspinPlayerImpl(
          */
         var volume: VolumeControl? = null
 
+        /** The player role of the current connection key, set before its supervisor runs. */
+        var offersPlayer = true
+
+        /**
+         * The `supported_formats` of the current connection key, set before its supervisor runs.
+         * Empty without the player role.
+         */
+        var listedFormats: List<WireAudioFormat> = emptyList()
+
         fun sessionConfig(key: ConnectionKey) = SessionConfig(
             wire = key.endpoint.wire,
             deviceName = key.deviceName,
-            playerSupport = PlayerSupport(
-                supportedFormats = key.formats(deps.decoders::supports).map(WireAudioFormat::from),
-                bufferCapacity = key.capacityBytes(),
-                supportedCommands = key.volume?.let { PlayerCommand.VOLUME_COMMANDS } ?: emptyList(),
-            ),
+            playerSupport = if (key.player) {
+                PlayerSupport(
+                    supportedFormats = listedFormats,
+                    bufferCapacity = key.capacityBytes(),
+                    supportedCommands = key.volume?.let { PlayerCommand.VOLUME_COMMANDS } ?: emptyList(),
+                )
+            } else {
+                null
+            },
             deviceInfo = with(deps.deviceInfo) {
                 EncryptedDeviceInfo(
                     productName = productName,
@@ -310,12 +343,18 @@ internal class SendspinPlayerImpl(
                     softwareVersion = softwareVersion,
                 )
             },
-            roles = listOfNotNull(VersionedRole.PLAYER_V1, VersionedRole.SOURCE_V1.takeIf { key.source != null }) +
-                deps.applicationRoles.map(::VersionedRole),
+            roles = listOfNotNull(
+                VersionedRole.PLAYER_V1.takeIf { key.player },
+                VersionedRole.SOURCE_V1.takeIf { key.source != null },
+            ) + deps.applicationRoles.map(::VersionedRole),
             sourceSupport = key.source?.let { sourceSupportFor(key.endpoint.wire) },
         )
 
-        /** Spec 1.0.0-rc2: the player plays only while the connection declares the `playback` activity. */
+        /**
+         * Spec 1.0.0-rc2: the player plays only while the connection declares the `playback` activity.
+         * The rc2 wire also refuses a stream format that spec 1.0.0-rc3 forbids, because an rc2 server
+         * already sends only the formats that the client listed.
+         */
         private var gatedOnPlayback = false
         private var playback = false
         private val playerStreams: Boolean get() = playback || !gatedOnPlayback
@@ -355,9 +394,20 @@ internal class SendspinPlayerImpl(
                 logger.i { "Ignoring stream/start: the connection has no playback activity" }
                 return
             }
-            if (held.value) _events.tryEmit(PlayerEvent.StreamStartedWhileHeld(playerId))
+            if (gatedOnPlayback) format.formatRejection(listedFormats)?.let { reject(format, it) }
+            if (hold.value == Hold.On) _events.tryEmit(PlayerEvent.StreamStartedWhileHeld(playerId))
             pipeline.apply(StreamLifecycle.onStart(pipeline.phase, pipeline.stream.value.format, format, newConnection))
             newConnection = false
+        }
+
+        /** Thrown on the session's reader coroutine, so the session closes the connection. */
+        private fun reject(format: StreamStartPlayer, reason: FormatRejection): Nothing {
+            val rejected = with(format) {
+                WarningCode.StreamFormatRejected(codec, sampleRate, channels, bitDepth, reason)
+            }
+            logger.w { "Closing on stream/start: $rejected" }
+            _events.tryEmit(PlayerEvent.Warning(rejected))
+            throw NoiseFraming.ProtocolException("stream/start format refused: $reason")
         }
 
         override fun onAudio(chunk: AudioChunk) {
@@ -448,7 +498,7 @@ internal class SendspinPlayerImpl(
                                     requiredLeadTimeMs = REQUIRED_LEAD_TIME_MS,
                                     minBufferMs = MIN_BUFFER_MS,
                                     level = level,
-                                ),
+                                ).takeIf { offersPlayer },
                                 source = signal?.let(::sourceStateOf),
                                 available = true,
                             ),
@@ -521,6 +571,13 @@ internal class SendspinPlayerImpl(
                 }
                 _events.tryEmit(mapped)
             }
+        }
+
+        /** Without the player role the server ends no stream, so the last one must not play on. */
+        fun endPlayback() {
+            if (pipeline.phase != StreamPhase.Playing) return
+            pipeline.apply(StreamAction.Abort)
+            _events.tryEmit(PlayerEvent.PlaybackStopped(StopCause.Disabled))
         }
 
         /** Starved while playing with the connection down is a real outage: stop, and say so. */

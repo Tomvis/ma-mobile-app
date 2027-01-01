@@ -32,7 +32,10 @@ The module does not do this work:
 - **No control plane.** Play, pause, seek, and queue commands go over the control API of the
   server, in the application. The module sends `player@v1` and `source@v1` messages only.
 - **No WebRTC.** For a data-channel connection the application supplies
-  `Endpoint.WebRtc(openChannel)`, and the module calls it once per attempt.
+  `Endpoint.WebRtc(openChannel)`, and the module calls it once per attempt. The call gets a
+  `ChannelRequest`. Its `stalledAfterMillis` gives how long the previous attempt was active
+  when the server stopped answering, so the application can open the next channel on a new
+  peer. It is null after any other end and after a restart for a new config.
 - **No iOS audio.** `AudioSink` and `DecoderFactory` are ports. The module includes Android
   implementations of them, see [Android ports](#android-ports). An iOS application implements
   them itself.
@@ -82,7 +85,7 @@ token for each download, also for a public repository.
    project, add it to `dependencies`. Gradle selects the Android variant, an AAR.
 
    ```kotlin
-   implementation("io.github.music-assistant:sendspin-kmp:0.2.0")
+   implementation("io.github.music-assistant:sendspin-kmp:0.3.0")
    ```
 
 ### Android quick start
@@ -225,6 +228,7 @@ and ones that do not.
 | `bufferSeconds` | Yes | Restarts the connection, because the server reads `buffer_capacity` only from the hello. |
 | `source` | Yes | Restarts the connection. See [Source role](#source-role). |
 | `volume` | Yes | Restarts the connection. See [Volume control](#volume-control). |
+| `player` | Yes | Restarts the connection. `false` offers the source role only. See [Source role](#source-role). |
 | `userDelayMs` | No | Applies to the next scheduled chunk. |
 
 Clients should keep the same `Endpoint` instance while the endpoint did not change.
@@ -329,6 +333,12 @@ its players. The module does not record audio. The application supplies the inpu
 Set `LocalPlayerConfig.source` to a `SourceConfig` to offer the role. Set it to `null` to remove
 the role. The roles go to the server in `client/hello`, so each change restarts the connection.
 The role is available on the spec wires only (`WireVersion.isSpec`).
+
+Set `LocalPlayerConfig.player` to `false` to offer the source role without the player role, for a
+process that only sends audio. The server then sends no audio, and the player opens no sink. The
+change to `false` ends the playback with `PlaybackStopped(Disabled)`. A configuration without the
+two roles is not valid. The source role is not available on `WireVersion.LEGACY_9`, so the player
+goes to `Failed(IncompatibleProtocol)` there.
 
 | Type | Purpose |
 | --- | --- |
@@ -499,4 +509,10 @@ version, so the application reads it from the Music Assistant API. The two spec 
 same messages. On `SPEC_1_0_RC2` the player also obeys the rc2 rules that an rc1 server breaks:
 it plays only while the connection declares the `playback` activity, and it closes the
 connection on a `group_id` that is not 43 base64url characters or on a `server/hello` outside
-its caps.
+its caps. It also obeys three receiver rules of spec 1.0.0-rc3, because an rc2 server already
+obeys them as a sender. It closes the connection on a `stream/start` format that is not in its
+`supported_formats`. Formats match on codec, channels and sample rate, and on bit depth for PCM
+and FLAC. It closes the connection on a FLAC `codec_header` that is not 42 bytes, or whose
+STREAMINFO does not agree with the format. For both stream cases, the player emits
+`PlayerEvent.Warning` with `WarningCode.StreamFormatRejected`. It closes with `unauthorized` on a `server/activate`
+role that is not in its `supported_roles`.
